@@ -747,6 +747,12 @@ h3 { font: 800 22px/1.2 var(--display); font-variation-settings: "INFM" 70, "BNC
 .fig-edit .tile { cursor: default; }
 .fig-edit .w { cursor: default; }
 .fig-edit .w.ws { gap: 2px; padding: 0 4px; }
+/* On a narrow screen the meeting's title gives way, as in the app, so the tray stays inside the figure */
+.fig-edit .tray { min-width: 0; }
+.fig-edit .tile.cal, .fig-edit .tile.cal .w { flex-shrink: 1; min-width: 0; }
+.fig-edit .tile.cal .w { gap: 0; }
+.fig-edit .tile.cal svg { margin-right: 7px; }
+.fig-edit .tile.cal .tt { min-width: 0; margin-right: .28em; overflow: hidden; text-overflow: ellipsis; }
 .fig-edit .w.ws .wsi { height: 22px; cursor: default; }
 .fig-edit .w.ws .wsi.on { background: var(--ws-ind); }
 .fig-edit .arrow { position: absolute; left: var(--ax, 196px); top: 6px; width: var(--aw, 150px); height: 36px; color: var(--pen); pointer-events: none; }
