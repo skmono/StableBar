@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 let omniwmBundleID = "com.barut.OmniWM"
@@ -90,19 +91,27 @@ func readOmniWMWorkspaces(_ executable: String, screenIDs: [UInt32], timeout: Do
     async let windows = omniwmCommand(executable, arguments: [
         "query", "windows", "--fields", "id,window-id,workspace,app,title,is-scratchpad,is-focused"
     ], timeout: timeout)
-    return try await omniwmSnapshot(workspaces: spaces, windows: windows, screenIDs: screenIDs)
+    let (spaceData, windowData) = try await (spaces, windows)
+    return try await BlockingWork.run {
+        let rows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]]
+        return try omniwmSnapshot(workspaces: spaceData, windows: windowData, screenIDs: screenIDs,
+                                  onScreen: rows.map { Set($0.compactMap { $0[kCGWindowNumber as String] as? Int }) })
+    }
 }
 
 /// OmniWM's own order is the order of its workspace bar. Its current workspace is the focused one, as
 /// AeroSpace reports it, even when it holds no focused window.
-func omniwmSnapshot(workspaces: Data, windows: Data, screenIDs: [UInt32]) throws -> [Workspace] {
+func omniwmSnapshot(workspaces: Data, windows: Data, screenIDs: [UInt32], onScreen: Set<Int>?) throws -> [Workspace] {
     let windows = try omniwmPayload(OmniWMWindows.self, from: windows).windows
     return try omniwmPayload(OmniWMWorkspaces.self, from: workspaces).workspaces.compactMap { space in
         guard let display = space.display?.id.split(separator: ":").last.flatMap({ UInt32($0) }),
               let monitor = screenIDs.firstIndex(of: display) else { return nil }
         var apps: [WorkspaceApp] = []
         var seen = Set<String>()
-        let workspaceWindows = windows.filter { $0.workspace?.rawName == space.rawName && $0.isScratchpad != true }.map { window in
+        let workspaceWindows = windows.filter {
+            $0.workspace?.rawName == space.rawName && $0.isScratchpad != true
+                && (!space.isCurrent || onScreen?.contains($0.windowId) != false)
+        }.map { window in
             let name = window.app?.name ?? ""
             let app = WorkspaceApp(workspace: space.rawName, name: name, bundleID: window.app?.bundleId ?? name)
             if seen.insert(app.bundleID).inserted { apps.append(app) }

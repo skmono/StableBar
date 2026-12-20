@@ -246,9 +246,11 @@ func appMenuDisplayModeDecodesWithBackwardCompatibleDefault(_ json: String, _ ex
       {"id":"ow_b","windowId":12,"workspace":{"id":"u1","rawName":"1","displayName":"Web","number":1},"app":{"name":"Ghostty"},"isScratchpad":false,"isFocused":true},
       {"id":"ow_c","windowId":13,"workspace":{"id":"u1","rawName":"1","displayName":"Web","number":1},"app":{"name":"Safari","bundleId":"com.apple.Safari"},"title":"Mail","isScratchpad":false},
       {"id":"ow_d","windowId":14,"workspace":{"id":"u2","rawName":"2","displayName":"2","number":2},"app":{"name":"Notes","bundleId":"com.apple.Notes"},"title":"Scratch","isScratchpad":true},
+      {"id":"ow_closing","windowId":17,"workspace":{"rawName":"1"},"app":{"name":"Kindle"}},
+      {"id":"ow_away","windowId":18,"workspace":{"rawName":"3"},"app":{"name":"Mail"}},
       {"id":"ow_e","windowId":15,"app":{"name":"Finder","bundleId":"com.apple.finder"},"title":"Unassigned","isScratchpad":false}]}}}
     """#.utf8)
-    let snapshot = try omniwmSnapshot(workspaces: spaces, windows: windows, screenIDs: [90, 80])
+    let snapshot = try omniwmSnapshot(workspaces: spaces, windows: windows, screenIDs: [90, 80], onScreen: [11, 12, 13])
     #expect(snapshot.map(\.name) == ["1", "2", "3"])
     #expect(snapshot.map(\.label) == ["Web", "2", "3"])
     #expect(snapshot.map(\.monitor) == [2, 1, 2])
@@ -261,7 +263,8 @@ func appMenuDisplayModeDecodesWithBackwardCompatibleDefault(_ json: String, _ ex
     #expect(snapshot[0].windows.map(\.app.bundleID) == ["com.apple.Safari", "Ghostty", "com.apple.Safari"])
     #expect(snapshot[0].apps.map(\.name) == ["Ghostty", "Safari"])
     #expect(snapshot[1].windows.isEmpty)
-    #expect(snapshot[2].apps.isEmpty)
+    #expect(snapshot[2].windows.map(\.id) == [18])
+    #expect(snapshot[2].apps.map(\.name) == ["Mail"])
 }
 
 @Test func spacesSnapshotNumbersDesktopsAcrossDisplays() throws {
