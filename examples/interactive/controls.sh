@@ -1,6 +1,8 @@
 #!/bin/zsh
 
+# StableBar releases without STABLEBAR_STATE_DIR keep the state beside the configuration.
 state="$CONFIG_DIR/.control-state"
+[[ -n "$STABLEBAR_STATE_DIR" ]] && state="$STABLEBAR_STATE_DIR/control-state"
 case "$1" in
     level|enabled|mode|note)
         mkdir -p "$state"

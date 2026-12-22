@@ -56,9 +56,10 @@ struct UninstallSnapshot: Equatable {
             .filter { FileManager.default.fileExists(atPath: $0.path) }
     }
 
-    /// What a bar writes as it quits, which can appear after the snapshot, so uninstalling removes it either way.
+    /// What a bar and its scripts write until it has quit, which can appear after the snapshot, so uninstalling removes
+    /// it either way.
     static func writtenWhileQuitting(home: URL) -> [URL] {
-        [home.appending(path: "Library/Application Support/StableBar/Quits", directoryHint: .isDirectory)]
+        ["Quits", "State"].map { home.appending(path: "Library/Application Support/StableBar/\($0)", directoryHint: .isDirectory) }
     }
 
     static let caskrooms = ["/opt/homebrew/Caskroom", "/usr/local/Caskroom"].map { URL(filePath: $0, directoryHint: .isDirectory) }
@@ -100,7 +101,7 @@ enum UninstallStep: Hashable {
         case let .agentHooks(installer): "Remove StableBar’s hooks from \(abbreviated(installer.file))"
         case let .configuration(url): "Move \(abbreviated(url)) to the Trash"
         case .permissions: "Reset StableBar’s permissions in Privacy & Security"
-        case .files: "Delete StableBar’s caches, preferences, clipboard history and shelf"
+        case .files: "Delete caches, preferences, clipboard history, shelf and script state"
         case let .app(url): "Move \(abbreviated(url)) to the Trash"
         }
     }
