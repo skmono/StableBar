@@ -1101,6 +1101,17 @@ func popupResizesWithItsContentAndKeepsItsWidthAndTopEdge(fixedHeight: Bool, ani
     try await waitForPopup { closed.contains(ObjectIdentifier(reopened)) }
     #expect(closed.contains(ObjectIdentifier(reopened)))
 
+    // One with more room around it for its shadow puts its card on the same spot, not its window.
+    let shadowed = try JSONDecoder().decode(StableBar.PopupConfiguration.self, from: Data(#"""
+    {"pinnable":true,"style":{"width":300,"shadowRadius":12},"layout":{"type":"text","text":"Answer"}}
+    """#.utf8))
+    popup.toggle(shadowed, widget: ask, defaults: configuration.defaults, store: store, anchor: anchor)
+    let roomier = try #require(presented.last)
+    let room = try #require(roomier.resizeEdges).inset - edges.inset
+    try await waitForPopup { roomier.frame == dragged.insetBy(dx: -room, dy: -room) }
+    #expect(roomier.frame == dragged.insetBy(dx: -room, dy: -room))
+    popup.closePinned(ask.id)
+
     try click(ask)
     let draggedAway = try #require(presented.last)
     popup.unpin(ask.id)

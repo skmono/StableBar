@@ -30,29 +30,35 @@ final class FlowTooltip {
         window.animationBehavior = .none
         window.ignoresMouseEvents = true
         window.leavesKeyboard = true
+        window.setAccessibilityElement(false)
+        window.setAccessibilityChildren([])
         motion.onFrame = { [weak self] in self?.clipPopups() }
     }
 
     /// Spans the bar's strip, with a margin, and everything under it down to the bottom of its screen, where a popup can reach.
     /// It stops at the screen's edges, so glass past an edge the strip reaches doesn't show on the next screen.
-    func place(behind bar: BarPanel, presentation: BarPresentation, inset: CGFloat) {
+    func place(behind bar: BarPanel, store: BarStore, settings: BarSettings) {
         let visible = bar.barGeometry!.visibleRect(width: bar.frame.width)
         let screen = bar.screen!
-        let kind = ScreenKind(BarDisplay(screen: screen))
+        let display = BarDisplay(screen: screen)
+        let kind = ScreenKind(display)
         strip = visible.height
         stripOrigin = CGPoint(x: bar.frame.minX + visible.minX, y: bar.frame.maxY - visible.minY)
         let frame = CGRect(x: stripOrigin.x - FlowSurface.margin, y: screen.visibleFrame.minY, width: visible.width + FlowSurface.margin * 2,
                            height: stripOrigin.y + FlowSurface.margin - screen.visibleFrame.minY).intersection(screen.frame)
-        let room = EdgeInsets(top: frame.maxY - stripOrigin.y, leading: stripOrigin.x - frame.minX, bottom: 0,
+        let room = EdgeInsets(top: frame.maxY - stripOrigin.y, leading: stripOrigin.x - frame.minX, bottom: FlowSurface.margin,
                               trailing: frame.maxX - stripOrigin.x - visible.width)
-        let leading = room.leading == 0 ? inset : 0, trailing = room.trailing == 0 ? inset : 0
+        let leading = room.leading == 0 ? settings.inset : 0, trailing = room.trailing == 0 ? settings.inset : 0
         span = (stripOrigin.x + leading, visible.width - leading - trailing)
-        let host = NSHostingView(rootView: FlowSurface(motion: motion, strip: visible.height, presentation: presentation,
-                                                       screen: kind, room: room))
+        let surface = FlowSurface(motion: motion, strip: visible.height, presentation: store.barPresentation, background: settings.background,
+                                  screen: kind, room: room, animation: settings.animation.value)
+        let host = NSHostingView(rootView: FlowWindowView(editing: store.barEditing, settings: settings, display: display.id, surface: surface) {
+            [weak window] scheme in
+            window?.appearance = scheme.flatMap { NSAppearance(named: $0 == .dark ? .darkAqua : .aqua) }
+        })
         host.sizingOptions = []
         window.contentView = host
         window.setFrame(frame, display: true)
-        window.appearance = bar.appearance
         window.level = bar.level
         window.collectionBehavior = bar.collectionBehavior
         window.screenKind = kind
@@ -68,8 +74,9 @@ final class FlowTooltip {
     func open(_ panel: PopupPanel, inset: CGFloat, cornerRadius: CGFloat, backgrounds: PopupBackgrounds, anchor: NSView) {
         release()
         panel.level = heldLevel
+        panel.appearanceSource = window
         let mask = tongueMask()
-        panel.contentView!.layer!.mask = mask
+        panel.contentView!.subviews[0].layer!.mask = mask
         // Fades in as the one it takes over from fades out, even when the tongue already covers its box.
         let fade = Spring(0, role: .liquidLead, epsilon: 0.01, clock: clock, fades: true)
         fade.onUpdate = { [weak self] in self?.clipPopups() }
@@ -79,7 +86,10 @@ final class FlowTooltip {
         motion.open(box, radius: cornerRadius, from: widget(anchor))
         clipPopups()
         fade.to(1)
-        follow(panel, inset: inset)
+        panel.size.onChange = { [weak self, weak panel] in
+            guard let self, let panel, let open = self.popups.last, open.panel === panel, !open.leaving else { return }
+            self.motion.resize(self.depth(of: panel, inset: inset), live: panel.size.liveMaxHeight != nil)
+        }
     }
 
     /// Hangs the tongue under `box`, on screen, where `panel`, a workspace preview's window, draws its card, and clips the
@@ -88,9 +98,8 @@ final class FlowTooltip {
         if card?.panel !== panel {
             release()
             panel.level = heldLevel
+            panel.appearanceSource = window
             let mask = tongueMask()
-            // The preview's hosting view is flipped, so the tongue's lower corners are its layer's maxY ones.
-            mask.maskedCorners = [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
             panel.contentView!.layer!.mask = mask
             card = (panel, mask, .zero)
         }
@@ -155,7 +164,7 @@ final class FlowTooltip {
         let popup = popups.remove(at: index)
         popup.backgrounds.hidden = false
         panel.level = window.level
-        panel.contentView!.layer!.mask = nil
+        panel.contentView!.subviews[0].layer!.mask = nil
         panel.contentView!.alphaValue = 1
         motion.retract()
     }
@@ -170,12 +179,13 @@ final class FlowTooltip {
     /// context menu on the bar brings to the front, and would draw over them at the same level.
     private var heldLevel: NSWindow.Level { NSWindow.Level(rawValue: window.level.rawValue + 1) }
 
-    /// Clips a window to the tongue's body, its top corners square where the tongue meets the strip.
+    /// Clips a window to the tongue's body, its top corners square where the tongue meets the strip. It goes on a hosting
+    /// view, which is flipped: its layer's maxY corners are the lower ones, and it stays put when the window's height changes.
     private func tongueMask() -> CALayer {
         let mask = CALayer()
         mask.backgroundColor = .black
         mask.anchorPoint = .zero
-        mask.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
+        mask.maskedCorners = [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
         mask.cornerCurve = .continuous
         return mask
     }
@@ -192,18 +202,8 @@ final class FlowTooltip {
         return stripOrigin.y - strip - (panel.frame.maxY - inset - height)
     }
 
-    /// Keeps the tongue as tall as the open popup while its content grows and shrinks.
-    private func follow(_ panel: PopupPanel, inset: CGFloat) {
-        withObservationTracking { _ = panel.size.height } onChange: { [weak self, weak panel] in
-            Task { @MainActor in
-                guard let self, let panel, let open = self.popups.last, open.panel === panel, !open.leaving else { return }
-                self.motion.resize(self.depth(of: panel, inset: inset))
-                self.follow(panel, inset: inset)
-            }
-        }
-    }
-
     /// Clips each popup to the tongue where the springs have it, and fades the open one in as the tongue reaches its box.
+    /// Once in, it stays in while its box grows.
     private func clipPopups() {
         guard !popups.isEmpty || card != nil else { return }
         let tongue = motion.tongue
@@ -217,9 +217,10 @@ final class FlowTooltip {
             card.mask.cornerRadius = radius
         }
         for popup in popups {
-            popup.mask.frame = body.offsetBy(dx: -popup.panel.frame.minX, dy: -popup.panel.frame.minY)
+            let view = popup.panel.contentView!
+            popup.mask.frame = view.subviews[0].convert(popup.panel.convertFromScreen(body), from: nil)
             popup.mask.cornerRadius = radius
-            popup.panel.contentView!.alphaValue = CGFloat(popup.leaving ? popup.fade.value : min(popup.fade.value, motion.coverage))
+            view.alphaValue = popup.leaving ? popup.fade.value : min(popup.fade.value, max(view.alphaValue, motion.coverage))
         }
         CATransaction.commit()
     }
@@ -228,6 +229,8 @@ final class FlowTooltip {
 /// Where the flow surface's tongue is: four springs for its sides, depth and corners, and two for the tooltip's text.
 @Observable @MainActor
 final class FlowMotion {
+    /// The tongue drawn in, for a strip that nothing hangs from.
+    static let still = FlowMotion()
     let left: Spring
     let right: Spring
     /// How far the tongue hangs below the strip.
@@ -326,7 +329,10 @@ final class FlowMotion {
         go(to: box, radius: radius, from: widget)
     }
 
-    func resize(_ height: CGFloat) {
+    /// Keeps the tongue as tall as the open popup. While the popup's content is `live`, on springs of its own, the tongue
+    /// moves with it: a spring here would trail behind.
+    func resize(_ height: CGFloat, live: Bool) {
+        guard !live else { return depth.shift(by: height - depth.target) }
         depth.role = .liquidLead
         depth.to(height)
     }
@@ -415,6 +421,25 @@ private struct TongueBody: Shape {
     }
 }
 
+/// The bar's surface in its window, which draws nothing while setup covers the bar, as the bar itself.
+private struct FlowWindowView: View {
+    let editing: BarEditing
+    let settings: BarSettings
+    let display: Int
+    let surface: FlowSurface
+    /// Gives the window, and what opens on it, the bar's own appearance, or the system's for nil.
+    let recolor: (ColorScheme?) -> Void
+    @Environment(\.colorScheme) private var system
+
+    var body: some View {
+        if editing.setupCoversDisplay != display {
+            let menuBar = MenuBarAppearance.shared.schemes[display]
+            surface.environment(\.colorScheme, settings.colorScheme(menuBar: menuBar, system: system))
+                .onChange(of: settings.ownColorScheme(menuBar: menuBar), initial: true) { recolor($1) }
+        }
+    }
+}
+
 struct FlowSurface: View {
     /// Room around the strip for the glass's edge, which the window would otherwise cut off.
     static let margin: CGFloat = 24
@@ -422,10 +447,16 @@ struct FlowSurface: View {
     let motion: FlowMotion
     let strip: CGFloat
     let presentation: BarPresentation
+    /// The bar's `background`, for a style without one.
+    let background: BackgroundFill?
     let screen: ScreenKind
-    /// The window's room around the strip: none on a side where the strip reaches the screen's edge.
+    /// The window's room around the strip: none on a side where the strip reaches the screen's edge, or under a strip
+    /// whose window ends there, which casts no shadow.
     let room: EdgeInsets
+    /// How the strip's fill changes color, such as when another theme replaces it while the sheet fades out.
+    let animation: Animation
     @Environment(\.accessibilityReduceTransparency) private var solid
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         // The glass lights its rim all around, so where the strip reaches the screen's edge it runs on past it out of sight.
@@ -433,15 +464,16 @@ struct FlowSurface: View {
                               trailing: room.trailing == 0 ? Self.margin : 0)
         let style = presentation.barStyle(on: screen)
         let cornerRadius = min(strip / 2, style.cornerRadius.map { CGFloat($0) } ?? strip / 2)
-        // The strip's dark takes the bar's background color, the first of a gradient's.
-        let color = style.background?.firstColor.color ?? .clear
+        let sheet = scheme == .dark ? Color.black : .white
+        // The strip's fill takes the bar's background color, the first of a gradient's.
+        let color = (style.background ?? background)?.firstColor.color ?? .clear
         let tongue = motion.tongue
         // The tongue's body starts where the strip's lower corners do: one flush with an end of the strip continues its side.
         let body = CGRect(x: tongue.minX, y: strip - cornerRadius, width: tongue.width, height: max(0, cornerRadius + motion.hang))
         let r = min(motion.radius.value, body.width / 2, body.height)
         let shape = FlowShape(strip: strip, cornerRadius: cornerRadius, body: body, radius: r, past: past)
         // Copies of the shape lifted further and further add up to cover all of it but a band along its lower edges, the
-        // strip's and the tongue's alike, and nothing along its sides: the dark clears only toward where the shape ends below.
+        // strip's and the tongue's alike, and nothing along its sides: the fill clears only toward where the shape ends below.
         let steps = 8
         let cover = ZStack {
             ForEach(0..<steps, id: \.self) { step in
@@ -452,9 +484,10 @@ struct FlowSurface: View {
         }
         .compositingGroup()
         .blur(radius: 1.5)
-        // Over the glass, stopping short of its lit edge: glass over the dark would bend it into its lower edge, which
+        // Over the glass, stopping short of its lit edge: glass over the fill would bend it into its lower edge, which
         // would then stay grey instead of clearing.
-        let dark = shape.fill(color.opacity(0.93))
+        let fill = shape.fill(color.opacity(0.93))
+            .animation(animation, value: color)
             .mask { cover }
             .mask {
                 shape.overlay { shape.stroke(lineWidth: 3).blendMode(.destinationOut) }
@@ -468,25 +501,25 @@ struct FlowSurface: View {
         }
         .compositingGroup()
         ZStack(alignment: .topLeading) {
-            shadow
+            if room.bottom > 0 { shadow }
             if #available(macOS 26, *), !solid {
                 // Two shapes the system joins into one, rather than one shape: growing a single shape bends the light across
                 // all of its glass, while these leave the strip's glass alone and curve into each other like liquid.
                 GlassEffectContainer(spacing: 16) {
                     ZStack(alignment: .topLeading) {
                         Color.clear.frame(height: strip + past.top)
-                            .glassEffect(.clear.tint(.black.opacity(0.35)), in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+                            .glassEffect(.clear.tint(sheet.opacity(0.35)), in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
                             .padding(EdgeInsets(top: -past.top, leading: -past.leading, bottom: 0, trailing: -past.trailing))
                         Color.clear.frame(width: body.width, height: body.height)
-                            .glassEffect(.clear.tint(.black.opacity(0.35)), in: TongueBody(radius: r, strip: strip))
+                            .glassEffect(.clear.tint(sheet.opacity(0.35)), in: TongueBody(radius: r, strip: strip))
                             .offset(x: body.minX, y: body.minY)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 }
             } else {
-                shape.fill(.black)
+                shape.fill(sheet)
             }
-            dark
+            fill
             if tongue.height > 1, motion.label.value > 0.001 {
                 label(in: tongue.offsetBy(dx: 0, dy: strip))
                     .clipShape(shape)
@@ -513,7 +546,7 @@ struct FlowSurface: View {
                 .offset(x: -direction * 10 * (1 - swap))
         }
         .font(.system(size: 13, weight: .medium))
-        .foregroundStyle(.white)
+        .foregroundStyle(scheme == .dark ? .white : .black)
         .multilineTextAlignment(.center)
         .frame(width: TooltipWidth.widgetMaxWidth - 32)
         .fixedSize(horizontal: false, vertical: true)

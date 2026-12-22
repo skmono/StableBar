@@ -1,4 +1,5 @@
 import AppKit
+import Testing
 import XCTest
 @testable import StableBar
 
@@ -589,4 +590,57 @@ final class ThemeTrialTests: XCTestCase {
         encoder.outputFormatting = .sortedKeys
         return try encoder.encode(store.configurationStore.sessionEdits)
     }
+}
+
+/// Melt draws its strip and popups in a window of its own, which has to come and go with the theme on the bar rather than
+/// with the saved one, and with a copy of it.
+@Test @MainActor func meltsSheetFollowsTheThemeOnEachScreen() async throws {
+    let fixture = try ThemeGalleryFixture(#"{"theme":{"id":"clear"},"screens":{"vertical":{"theme":{"id":"melt"}}},"widgets":[]}"#)
+    defer { fixture.close() }
+    let store = BarStore(configurationURL: fixture.url, themesDirectory: fixture.themes)
+    defer { store.stop() }
+    store.configurationStore.reloadConfiguration()
+    let flows = { ScreenKind.allCases.map { store.configuration!.look(on: $0).bar.flows } }
+    #expect(flows() == [false, false, true])
+
+    let choices = ThemeTrial(store: store).choices
+    for id in ["melt", "melt-edge", "glass"] {
+        try store.configurationStore.tryTheme(try #require(choices.first { $0.key == id }))
+        #expect(flows() == Array(repeating: id != "glass", count: 3), "Trying \(id)")
+    }
+    store.configurationStore.endThemeTrial()
+    #expect(flows() == [false, false, true])
+
+    let gallery = ThemeGallery(store: store)
+    await gallery.refresh()
+    await gallery.save(try #require(choices.first { $0.key == "melt" }), as: "My Melt")
+    #expect(gallery.selectedKey == "my-melt/1.0.0")
+    #expect(flows() == [true, true, true])
+}
+
+/// The strip is a window behind the bar, so trying another theme has to take that window away and bring it back after.
+@Test @MainActor func tryingAnotherThemeTakesMeltsStripOffTheBar() async throws {
+    let fixture = try ThemeGalleryFixture(#"{"theme":{"id":"melt"},"widgets":[]}"#)
+    defer { fixture.close() }
+    let store = BarStore(configurationURL: fixture.url, themesDirectory: fixture.themes)
+    defer { store.stop() }
+    store.configurationStore.reloadConfiguration()
+    let app = AppDelegate(store: store)
+    let earlier = Set(NSApp.windows.map(ObjectIdentifier.init))
+    let windows = { (title: String) in NSApp.windows.filter { !earlier.contains(ObjectIdentifier($0)) && $0.title == title && $0.isVisible } }
+    store.onConfigurationChange = { app.updatePanels() }
+    app.updatePanels()
+    defer {
+        store.onConfigurationChange = nil
+        for bar in windows("StableBar") { bar.close() }
+    }
+    let bars = windows("StableBar").count
+    #expect(bars > 0)
+    #expect(windows("Melt").count == bars)
+
+    let trial = ThemeTrial(store: store)
+    while trial.choice?.key != "clear" { trial.next() }
+    try await awaitCondition { windows("Melt").isEmpty }
+    trial.cancel()
+    #expect(windows("Melt").count == bars)
 }
