@@ -28,6 +28,27 @@ enum SettingsPalette {
 
 extension EnvironmentValues {
     @Entry var showsValueSources = false
+    /// The settings group Settings search just scrolled to, which flashes.
+    @Entry var searchHighlight: String?
+    @Entry var searchHighlighted = false
+}
+
+extension View {
+    /// Makes a settings group where Settings search scrolls for `id`, and flashes it once search has.
+    func searchTarget(_ id: String) -> some View {
+        modifier(SearchTarget(id: id))
+    }
+}
+
+private struct SearchTarget: ViewModifier {
+    let id: String
+    @Environment(\.searchHighlight) private var highlight
+
+    func body(content: Content) -> some View {
+        content
+            .environment(\.searchHighlighted, highlight == id)
+            .id(id)
+    }
 }
 
 struct Scrub {
@@ -353,6 +374,106 @@ struct SettingsMenu<Content: View>: View {
         .menuIndicator(.hidden)
         .accessibilityLabel(title)
         .accessibilityValue(selectedTitle)
+    }
+}
+
+/// A search field with a button that clears it; Escape clears it too.
+struct SettingsSearchField: View {
+    @Binding var text: String
+    let prompt: String
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass").font(.system(size: 11, weight: .medium)).foregroundStyle(.tertiary)
+            TextField(prompt, text: $text)
+                .textFieldStyle(.plain)
+                .focused($focused)
+                .onExitCommand { text = "" }
+            if !text.isEmpty {
+                Button("Clear", systemImage: "xmark.circle.fill") { text = "" }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.plain)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.tertiary)
+                    .help("Clear the search")
+            }
+        }
+        .padding(.horizontal, 8)
+        .frame(height: 28)
+        .background(SettingsPalette.field, in: RoundedRectangle(cornerRadius: 7))
+        .overlay(RoundedRectangle(cornerRadius: 7).pixelBorder(focused ? Color.accentColor : SettingsPalette.groupBorder,
+                                                               width: focused ? 2 : 1))
+    }
+}
+
+struct SettingsPageTitle: View {
+    let title: String
+
+    init(_ title: String) { self.title = title }
+
+    var body: some View {
+        Text(title)
+            .font(.system(size: 15, weight: .semibold))
+    }
+}
+
+/// The bar above every page: its title, after the page it sits under if any, then what it edits and its actions on the
+/// right.
+struct SettingsPageHeader<Trailing: View>: View {
+    let title: String
+    let parent: (title: String, open: () -> Void)?
+    @ViewBuilder let trailing: Trailing
+
+    init(_ title: String, parent: (title: String, open: () -> Void)? = nil, @ViewBuilder trailing: () -> Trailing) {
+        self.title = title
+        self.parent = parent
+        self.trailing = trailing()
+    }
+
+    var body: some View {
+        HStack(spacing: 12) {
+            if let parent {
+                HStack(spacing: 6) {
+                    SettingsParentLink(title: parent.title, open: parent.open)
+                    Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold)).foregroundStyle(.tertiary)
+                    SettingsPageTitle(title)
+                }
+                .lineLimit(1)
+            } else {
+                SettingsPageTitle(title).lineLimit(1)
+            }
+            Spacer(minLength: 0)
+            // The title truncates before the controls fall back to their narrower forms.
+            trailing.layoutPriority(1)
+        }
+        .frame(minHeight: 28)
+        .padding(.horizontal, 20)
+        .padding(.vertical, 12)
+    }
+}
+
+extension SettingsPageHeader where Trailing == EmptyView {
+    init(_ title: String, parent: (title: String, open: () -> Void)? = nil) {
+        self.init(title, parent: parent) { EmptyView() }
+    }
+}
+
+/// The page a sub-page sits under, in its header: a click or ⌘[ goes back to it.
+private struct SettingsParentLink: View {
+    let title: String
+    let open: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: open) {
+            Text(title).font(.system(size: 15, weight: .semibold))
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(hovering ? .primary : .secondary)
+        .onHover { hovering = $0 }
+        .keyboardShortcut("[", modifiers: .command)
+        .help("Back to \(title) (⌘[)")
     }
 }
 

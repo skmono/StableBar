@@ -435,11 +435,22 @@ enum SceneRenderer {
                 default: editor.groupTab = .members
                 }
             } else if let tab = scene.tab, tab.isBarTab {
-                editor.section = .appearance
+                editor.section = tab == .placement ? .position : .appearance
                 editor.appearanceTab = .bar
             } else {
                 switch scene.section ?? .general {
                 case .general: editor.section = .general
+                case .screens: editor.section = .screens
+                case .motion: editor.section = .motion
+                case .workspaces: editor.section = .workspaces
+                case .permissions: editor.section = .permissions
+                case .configuration: editor.section = .configuration
+                case .autopilot:
+                    editor.section = .labs
+                    editor.labsFeature = .autopilot
+                case .commandPalette:
+                    editor.section = .labs
+                    editor.labsFeature = .commandPalette
                 case .bar: editor.section = .widgets
                 case .theme: editor.section = .appearance
                 case .profiles: editor.section = .profiles
@@ -460,7 +471,7 @@ enum SceneRenderer {
                     editor.diagnosticSelection = .quits
                 }
             }
-            let waitsForThemes = scene.widget == nil && (scene.section == .theme || scene.tab?.isBarTab == true)
+            let waitsForThemes = editor.section == .appearance
             let waitsForCrashes = scene.widget == nil && scene.section == .crashes
             let waitsForQuits = scene.widget == nil && scene.section == .quits
             let library = store.packageLibrary

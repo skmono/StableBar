@@ -22,7 +22,6 @@ struct PackagesView: View {
     @State private var showingSources = false
     @State private var uninstalling: WidgetPackageManifest?
     @State private var sourceLink: PackageSourceLink?
-    @FocusState private var searching: Bool
 
     init(store: BarStore, indexURL: URL = PackageIndex.url, selectedPackageID: String? = nil,
          reviewing: WidgetPackageInspection? = nil, reviewingSourceID: String? = nil,
@@ -148,20 +147,9 @@ struct PackagesView: View {
     }
 
     private var topBar: some View {
-        HStack(spacing: 10) {
-            HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass").font(.system(size: 11, weight: .medium)).foregroundStyle(.tertiary)
-                TextField("Search widgets and themes", text: $library.search)
-                    .textFieldStyle(.plain)
-                    .focused($searching)
-                    .onExitCommand { library.search = "" }
-            }
-            .padding(.horizontal, 8)
-            .frame(width: 240, height: 26)
-            .background(SettingsPalette.field, in: RoundedRectangle(cornerRadius: 7))
-            .overlay(RoundedRectangle(cornerRadius: 7).pixelBorder(searching ? Color.accentColor : SettingsPalette.groupBorder,
-                                                                     width: searching ? 2 : 1))
-            Spacer()
+        SettingsPageHeader(CustomizationSection.packages.rawValue) {
+            SettingsSearchField(text: $library.search, prompt: "Search widgets and themes")
+                .frame(width: 240)
             ProgressView().controlSize(.small).opacity(library.loadingStore ? 1 : 0)
             Button("Reload Store", systemImage: "arrow.clockwise") { Task { await library.loadStore(reload: true) } }
                 .labelStyle(.iconOnly).buttonStyle(.borderless).help("Reload the Store and check for updates")
@@ -171,8 +159,6 @@ struct PackagesView: View {
             Button("Open a folder…", systemImage: "folder", action: chooseFolder)
                 .controlSize(.small)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
         .disabled(library.draft?.working == true)
     }
 

@@ -18,8 +18,8 @@ final class ConfigurationEditor {
             searchTarget = nil
         }
     }
-    var section: CustomizationSection? = .general {
-        didSet { if ![.widgets, .appearance].contains(section) { endProfileEditing() } }
+    var section: CustomizationSection = .widgets {
+        didSet { if ![.widgets, .screens, .appearance, .position].contains(section) { endProfileEditing() } }
     }
     var showsValueSources = false
     var editingProfile: String? {
@@ -34,6 +34,8 @@ final class ConfigurationEditor {
     var appearanceTab = AppearanceTab.themes
     /// The kind of screen whose own look Appearance opens on, as Open in Appearance asks; Appearance clears it.
     var appearanceScreen: ScreenKind?
+    /// The feature Labs shows, or nil for the list of them.
+    var labsFeature: LabsFeature?
     var widgetTab = WidgetTab.content
     var groupTab = GroupTab.members
     /// Whether the bar stage shows X-Ray: whose each pill is and why each widget is in it.
@@ -57,7 +59,11 @@ final class ConfigurationEditor {
     var postFailure: String?
     var selectedProfileName: String?
     var search = ""
+    /// The settings Settings lists for `search`.
+    var searchResults: [SettingsSearchResult] { Array(SettingsSearchResult.results(for: search).prefix(8)) }
     var searchTarget: String?
+    /// The group a page scrolled to for `searchTarget`, which flashes until Settings clears it.
+    var searchHighlight: String?
     @ObservationIgnored private let endEditing: () -> Void
     @ObservationIgnored private var endingEditing = false
     var error: String? {
@@ -366,7 +372,7 @@ final class ConfigurationEditor {
             }
             editingProfile = profile
             store.configurationStore.previewProfile(profile)
-            if section != .appearance { section = .widgets }
+            if ![.appearance, .position, .screens].contains(section) { section = .widgets }
             keepSelection()
         } catch { self.error = errorMessage(error) }
     }
@@ -383,7 +389,12 @@ final class ConfigurationEditor {
     func showSetting(_ result: SettingsSearchResult) {
         finishEditing()
         search = ""
-        searchTarget = result.id
+        if result == .clockFormat, let clock = store.configuration?.widgets.first(where: \.content.isClock) {
+            showWidget(clock.id)
+            return
+        }
+        if [.menuBar, .windows].contains(result) { endProfileEditing() }
+        searchTarget = result == .clockFormat ? SettingsSearchResult.addWidget.id : result.id
         section = result.section
     }
 

@@ -39,17 +39,19 @@ struct BarStageLayout {
     let groups: [String: WidgetGroupConfiguration]
     let frames: [String: CGRect]
     let size: CGSize
+    let notch: ClosedRange<CGFloat>?
     let positions: [WidgetPosition]
     let pills: [StagePill]
 
-    init(look: Configuration, hasNotch: Bool, frames: [String: CGRect], size: CGSize) {
+    init(look: Configuration, notch: ClosedRange<CGFloat>?, frames: [String: CGRect], size: CGSize) {
         let shown = look.widgets.filter { frames[$0.id] != nil }
         let groups = look.groups
         self.frames = frames
         self.size = size
+        self.notch = notch
         self.groups = groups
         widgets = shown
-        positions = WidgetPlacement.positions(widgets: look.widgets, hasNotchedDisplay: hasNotch)
+        positions = WidgetPlacement.positions(widgets: look.widgets, hasNotchedDisplay: notch != nil)
         pills = WidgetPosition.allCases.flatMap { position in
             BarUnit.make(widgets: shown.filter { $0.position == position }, groups: groups)
         }.compactMap { unit in
@@ -76,10 +78,17 @@ struct BarStageLayout {
         return bounds.isNull ? CGRect(x: 0, y: Self.handleBand, width: size.width, height: 28) : bounds
     }
 
-    /// A position's label along the stage's bottom, the positions side by side.
     func region(for position: WidgetPosition) -> CGRect {
-        let width = size.width / CGFloat(max(positions.count, 1))
-        return CGRect(x: CGFloat(positions.firstIndex(of: position) ?? 0) * width, y: size.height - Self.zoneBand,
+        var row = positions
+        var span = 0...size.width
+        if let notch {
+            let left: [WidgetPosition] = [.left, .notchLeft]
+            let middle = (notch.lowerBound + notch.upperBound) / 2
+            row = left.contains(position) ? left : [.notchRight, .center, .right]
+            span = left.contains(position) ? 0...middle : middle...size.width
+        }
+        let width = (span.upperBound - span.lowerBound) / CGFloat(max(row.count, 1))
+        return CGRect(x: span.lowerBound + CGFloat(row.firstIndex(of: position) ?? 0) * width, y: size.height - Self.zoneBand,
                       width: width, height: Self.zoneBand)
     }
 
@@ -203,6 +212,11 @@ struct BarStageLayout {
     }
 }
 
+extension EnvironmentValues {
+    /// Whether the bar stage leaves the band above the screen where the pills' handles hang.
+    @Entry var showsHandleBand = true
+}
+
 /// Settings' picture of the bar, which edits it in place: click a widget or a pill's handle to select it, drag widgets
 /// into, out of and between pills, and turn on X-Ray to see why each pill holds what it does.
 struct BarPreview: View {
@@ -226,31 +240,30 @@ struct BarPreview: View {
     var groupSelection: () -> Void = {}
     var clearSelection: () -> Void = {}
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.showsHandleBand) private var showsHandleBand
 
     var body: some View {
         let look = store.configuration?.onScreen(kind)
         GeometryReader { geometry in
-            let band = BarStageLayout.handleBand
+            let band = showsHandleBand ? BarStageLayout.handleBand : 0
             let screen = kind.display
             let bar = look?.bar
             let width = geometry.size.width
-            let notch = bar?.notch(on: screen).map { $0.upperBound - $0.lowerBound }
+            let notch = kind.screens.first.flatMap { panel in
+                bar?.notch(on: screen).map { ($0.upperBound - $0.lowerBound) * width / panel.frame.width }
+            }
             let display = BarDisplay(id: screen.id, isBuiltIn: screen.isBuiltIn, isMain: screen.isMain,
                                      notch: notch.map { (width - $0) / 2...(width + $0) / 2 }, isPortrait: screen.isPortrait)
-            let height = store.configuration?.barGeometry(for: display).layoutHeight ?? 0
-            let screenHeight = geometry.size.height - band
             VStack(spacing: 0) {
                 Color.clear.frame(height: band)
                 ZStack(alignment: .top) {
                     SampleWallpaper()
                     BarView(store: store, display: display, preview: true)
                         .allowsHitTesting(false)
-                        .padding(.top, min(bar.map { $0.position == .top ? $0.top(menuBar: kind.screens.first?.menuBarHeight ?? 0) : 0 } ?? 0,
-                                           max(0, screenHeight - height)))
                     if let notch {
                         UnevenRoundedRectangle(bottomLeadingRadius: 11, bottomTrailingRadius: 11)
-                            .fill(.black)
-                            .frame(width: notch, height: kind.screens.first?.safeAreaInsets.top ?? 30)
+                            .fill(SettingsPalette.bezel)
+                            .frame(width: notch, height: screen.notchHeight)
                             .allowsHitTesting(false)
                     }
                 }
@@ -260,7 +273,7 @@ struct BarPreview: View {
                 GeometryReader { proxy in
                     if let look {
                         let frames = anchors.widgets.mapValues { proxy[$0.bounds] }
-                        let layout = BarStageLayout(look: look, hasNotch: display.notch != nil, frames: frames, size: proxy.size)
+                        let layout = BarStageLayout(look: look, notch: display.notch, frames: frames, size: proxy.size)
                         let titles = Dictionary(uniqueKeysWithValues: look.groups.keys.map { ($0, WidgetGroupConfiguration.title(of: $0, in: look.groups)) })
                         BarPreviewInteraction(session: session, layout: layout, names: names, titles: titles, click: click, rename: rename,
                                               subject: subject, drag: drag, perform: perform) {

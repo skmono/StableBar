@@ -60,6 +60,43 @@ extension KeyWindowTests {
     }
 }
 
+@Test @MainActor func searchingForClockFormatOpensTheClockInsteadOfTheSelectedWidget() throws {
+    let fixture = try ThemeGalleryFixture(#"""
+    {"widgets":[{"id":"note","type":"text","text":"Hi","position":"left"},{"id":"time","type":"clock","position":"right"}]}
+    """#)
+    defer { fixture.close() }
+    let store = try fixture.store()
+    defer { store.stop() }
+    let editor = ConfigurationEditor(store: store)
+    editor.showWidget("note")
+    editor.widgetTab = .style
+    editor.search = "clock format"
+    editor.showSetting(try #require(SettingsSearchResult.results(for: editor.search).first))
+    #expect(editor.selectedID == "time")
+    #expect(editor.widgetTab == .content)
+    #expect(editor.search.isEmpty)
+}
+
+@Test @MainActor func settingsSearchKeepsTheProfileWhileMovingBetweenBarEditors() throws {
+    let fixture = try ThemeGalleryFixture(#"{"profiles":[{"name":"work","configuration":{}}],"widgets":[]}"#)
+    let store = BarStore(configurationURL: fixture.url, themesDirectory: fixture.themes)
+    store.configurationStore.reloadConfiguration()
+    defer { store.stop(); fixture.close() }
+    let editor = ConfigurationEditor(store: store)
+    editor.editBar(for: "work")
+    editor.showSetting(.screenSetups)
+    editor.showSetting(try #require(SettingsSearchResult.results(for: "position").first))
+    #expect(editor.section == .position)
+    #expect(editor.editingProfile == "work")
+    editor.showSetting(try #require(SettingsSearchResult.results(for: "status").first))
+    #expect(editor.searchTarget == SettingsSearchResult.status.id)
+    #expect(editor.editingProfile == nil)
+    editor.editBar(for: "work")
+    editor.showSetting(.windows)
+    #expect(editor.section == .position)
+    #expect(editor.editingProfile == nil)
+}
+
 @Test @MainActor func closingSettingsLetsItsViewsGoAndReopensWhereItWas() async throws {
     let fixture = try ThemeGalleryFixture(#"""
     {"widgets":[{"id":"clock","type":"clock","position":"right"},{"id":"note","type":"text","text":"Hi","position":"left"}]}
@@ -112,4 +149,12 @@ extension KeyWindowTests {
     try await awaitCondition { window.frame.width > 300 }
     // One of three tiles side by side on a 1512-point screen.
     #expect(window.frame.width <= 490)
+}
+
+@Test func labsCountsAWidgetFeatureAsOnOnlyWhileItsWidgetIsTurnedOn() throws {
+    let configuration = try JSONDecoder().decode(Configuration.self, from: Data(#"""
+    {"widgets":[{"id":"agents","type":"agents","position":"right","enabled":false},{"id":"hud","type":"contextualHUD","position":"right"}]}
+    """#.utf8))
+    #expect(!LabsFeature.agents.isOn(in: configuration))
+    #expect(LabsFeature.contextualHUD.isOn(in: configuration))
 }

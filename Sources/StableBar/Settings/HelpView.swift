@@ -17,13 +17,17 @@ struct HelpView: View {
     @State private var starRequest = StarRequest(defaults: nil)
 
     var body: some View {
-        HStack(spacing: 0) {
-            sidebar.frame(width: 216)
+        VStack(spacing: 0) {
+            SettingsPageHeader(CustomizationSection.help.rawValue)
             Divider()
-            switch editor.helpSelection {
-            case .questions: QuestionsView(editor: editor)
-            case .feedback: FeedbackView(editor: editor)
-            case .status: DiagnosticsView(editor: editor)
+            HStack(spacing: 0) {
+                sidebar.frame(width: 216)
+                Divider()
+                switch editor.helpSelection {
+                case .questions: QuestionsView(editor: editor)
+                case .feedback: FeedbackView(editor: editor)
+                case .status: DiagnosticsView(editor: editor)
+                }
             }
         }
         .task(id: editor.searchTarget) {
@@ -110,12 +114,7 @@ private struct QuestionsView: View {
         ScrollViewReader { proxy in
             Form {
                 Section {
-                    HStack(spacing: 6) {
-                        Image(systemName: "magnifyingglass").font(.system(size: 11, weight: .medium)).foregroundStyle(.tertiary)
-                        TextField("Search questions", text: $search)
-                            .textFieldStyle(.plain)
-                            .onExitCommand { search = "" }
-                    }
+                    SettingsSearchField(text: $search, prompt: "Search questions")
                     ForEach(shown) { question in
                         DisclosureGroup(question.question, isExpanded: Binding(
                             get: { editor.expandedQuestion == question.id },
