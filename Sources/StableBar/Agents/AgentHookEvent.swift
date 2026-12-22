@@ -88,9 +88,18 @@ extension AgentToolCall {
         }
 
         let question: String
+        /// Short label for the question's step tab, such as "Layout", when the agent gives one.
+        let header: String?
         let options: [Option]
         /// Whether the user can pick several options, which the answer joins with commas.
         let multiSelect: Bool
+
+        init(question: String, header: String? = nil, options: [Option], multiSelect: Bool) {
+            self.question = question
+            self.header = header
+            self.options = options
+            self.multiSelect = multiSelect
+        }
     }
 
     /// The questions of an AskUserQuestion call, for the user to answer on the bar.
@@ -99,12 +108,21 @@ extension AgentToolCall {
         return items.compactMap { item in
             guard case let .object(fields) = item, case let .string(question)? = fields["question"],
                   case let .array(options)? = fields["options"] else { return nil }
-            return Question(question: question, options: options.compactMap { option in
+            let header: String? = if case let .string(text)? = fields["header"], !text.isEmpty { text } else { nil }
+            return Question(question: question, header: header, options: options.compactMap { option in
                 guard case let .object(option) = option, case let .string(label)? = option["label"] else { return nil }
                 if case let .string(description)? = option["description"] { return Question.Option(label: label, description: description) }
                 return Question.Option(label: label, description: nil)
             }, multiSelect: fields["multiSelect"] == .bool(true))
         }
+    }
+
+    /// Whether `finished`, from a PostToolUse event, is this call after it ran. AskUserQuestion's PostToolUse adds the
+    /// user's answers to `input`, so matching its questions still recognizes the call.
+    func matchesFinished(_ finished: AgentToolCall) -> Bool {
+        if self == finished { return true }
+        guard name == finished.name, let questions, !questions.isEmpty else { return false }
+        return questions == finished.questions
     }
 
     /// The tool's name as a person reads it: an MCP tool as its server and tool.
@@ -161,5 +179,77 @@ extension AgentToolCall {
         }
         guard files.count == 1, !lines.isEmpty else { return .command(patch) }
         return .change(file: files[0], lines: lines)
+    }
+}
+
+/// Decides step navigation and chosen options across one or more questions in an AskUserQuestion prompt.
+struct AgentQuestionStepper: StateMachine, Equatable {
+    enum Event: Equatable {
+        case pick(String)
+        case go(to: Int)
+        case next
+        case back
+    }
+
+    enum Effect: Equatable {
+        /// Advance after a short beat so a single-select pick lights up before sliding to the next step.
+        case scheduleAdvance(to: Int)
+        case cancelPendingAdvance
+    }
+
+    let questions: [AgentToolCall.Question]
+    private(set) var step = 0
+    /// Direction of the latest step change (+1 forward, -1 backward) for directional slide transitions.
+    private(set) var direction = 1
+    /// The labels picked for each question, keyed by question text.
+    private(set) var picks: [String: Set<String>] = [:]
+
+    var currentIndex: Int { min(max(step, 0), max(questions.count - 1, 0)) }
+    var current: AgentToolCall.Question? { questions.isEmpty ? nil : questions[currentIndex] }
+    var isMultiStep: Bool { questions.count > 1 }
+    var canGoBack: Bool { currentIndex > 0 }
+    var canGoNext: Bool { currentIndex < questions.count - 1 }
+    var complete: Bool { !questions.isEmpty && questions.allSatisfy { !picks[$0.question, default: []].isEmpty } }
+
+    func isAnswered(at index: Int) -> Bool {
+        guard questions.indices.contains(index) else { return false }
+        return !picks[questions[index].question, default: []].isEmpty
+    }
+
+    /// The next unanswered question after `index`, wrapping around to earlier ones when later ones are already
+    /// answered, or nil once every question has an answer.
+    func nextUnanswered(after index: Int) -> Int? {
+        ((index + 1)..<questions.count).first { !isAnswered(at: $0) }
+            ?? (0..<index).first { !isAnswered(at: $0) }
+    }
+
+    mutating func handle(_ event: Event) -> [Effect] {
+        switch event {
+        case let .pick(label):
+            guard let question = current else { return [] }
+            if question.multiSelect {
+                picks[question.question, default: []].formSymmetricDifference([label])
+                return [.cancelPendingAdvance]
+            }
+            picks[question.question] = [label]
+            guard isMultiStep, let next = nextUnanswered(after: currentIndex) else { return [.cancelPendingAdvance] }
+            return [.scheduleAdvance(to: next)]
+        case let .go(target):
+            guard questions.indices.contains(target), target != currentIndex else { return [.cancelPendingAdvance] }
+            direction = target > currentIndex ? 1 : -1
+            step = target
+            return [.cancelPendingAdvance]
+        case .next:
+            return handle(.go(to: currentIndex + 1))
+        case .back:
+            return handle(.go(to: currentIndex - 1))
+        }
+    }
+
+    /// Each question's picks in the order the agent offers them, joined with commas as Claude Code reads them.
+    var answers: [String: String] {
+        Dictionary(questions.map { question in
+            (question.question, question.options.map(\.label).filter(picks[question.question, default: []].contains).joined(separator: ", "))
+        }) { $1 }
     }
 }

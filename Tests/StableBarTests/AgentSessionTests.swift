@@ -189,11 +189,232 @@ func eachAgentsHooksReadAsEvents(agent: AgentKind, json: String, event: AgentHoo
         """#
     let call = try AgentToolCall(name: "AskUserQuestion", input: JSONDecoder().decode(ConfigurationValue.self, from: Data(json.utf8)))
     #expect(call.questions == [
-        .init(question: "Do you prefer red or blue?", options: [.init(label: "Red", description: "Pick red"), .init(label: "Blue", description: nil)],
+        .init(question: "Do you prefer red or blue?", header: "Color",
+              options: [.init(label: "Red", description: "Pick red"), .init(label: "Blue", description: nil)],
               multiSelect: false),
-        .init(question: "Which sizes?", options: [.init(label: "S", description: nil), .init(label: "M", description: nil)], multiSelect: true),
+        .init(question: "Which sizes?", header: "Size",
+              options: [.init(label: "S", description: nil), .init(label: "M", description: nil)], multiSelect: true),
     ])
     #expect(AgentToolCall(name: "Bash", input: call.input).questions == nil)
+}
+
+@Test func answeringAQuestionInAnotherWindowClearsItsApproval() throws {
+    let askInput = try JSONDecoder().decode(ConfigurationValue.self, from: Data(#"""
+        {"questions":[{"question":"Pick a color","header":"Color","multiSelect":false,
+                       "options":[{"label":"Red"},{"label":"Blue"}]}]}
+        """#.utf8))
+    let answeredInput = try JSONDecoder().decode(ConfigurationValue.self, from: Data(#"""
+        {"questions":[{"question":"Pick a color","header":"Color","multiSelect":false,
+                       "options":[{"label":"Red"},{"label":"Blue"}]}],
+         "answers":{"Pick a color":"Red"}}
+        """#.utf8))
+    let otherInput = try JSONDecoder().decode(ConfigurationValue.self, from: Data(#"""
+        {"questions":[{"question":"Pick a size","multiSelect":false,"options":[{"label":"S"}]}],
+         "answers":{"Pick a size":"S"}}
+        """#.utf8))
+    let asked = AgentToolCall(name: "AskUserQuestion", input: askInput)
+    let finished = AgentToolCall(name: "AskUserQuestion", input: answeredInput)
+    let other = AgentToolCall(name: "AskUserQuestion", input: otherInput)
+    #expect(asked.matchesFinished(finished))
+    #expect(!asked.matchesFinished(other))
+    var machine = AgentSessionMachine()
+    _ = machine.handle(.prompted)
+    let approval = AgentApproval(id: UUID(), call: asked, asked: .now)
+    _ = machine.handle(.asked(approval))
+    #expect(machine.handle(.toolFinished(finished)) == [.answer(approval.id, .release)])
+    #expect(machine.approvals.isEmpty)
+    #expect(machine.status == .working)
+}
+
+@Test func multiQuestionStepperAdvancesThroughUnansweredQuestions() {
+    let questions: [AgentToolCall.Question] = [
+        .init(question: "Color?", header: "Color", options: [.init(label: "Red", description: nil), .init(label: "Blue", description: nil)],
+              multiSelect: false),
+        .init(question: "Sizes?", header: "Sizes", options: [.init(label: "S", description: nil), .init(label: "M", description: nil),
+                                                             .init(label: "L", description: nil)], multiSelect: true),
+        .init(question: "Ship?", header: "Ship", options: [.init(label: "Now", description: nil), .init(label: "Later", description: nil)],
+              multiSelect: false),
+    ]
+    var stepper = AgentQuestionStepper(questions: questions)
+    #expect(stepper.isMultiStep)
+    #expect(!stepper.complete)
+    #expect(!stepper.canGoBack)
+    #expect(stepper.canGoNext)
+    // Single-select schedules advancing to the next unanswered step.
+    #expect(stepper.handle(.pick("Blue")) == [.scheduleAdvance(to: 1)])
+    #expect(stepper.handle(.go(to: 1)) == [.cancelPendingAdvance])
+    #expect(stepper.currentIndex == 1)
+    #expect(stepper.direction == 1)
+    // Multi-select stays on the current step so the user can toggle several options.
+    #expect(stepper.handle(.pick("L")) == [.cancelPendingAdvance])
+    #expect(stepper.handle(.pick("S")) == [.cancelPendingAdvance])
+    #expect(stepper.isAnswered(at: 1))
+    #expect(stepper.handle(.next) == [.cancelPendingAdvance])
+    #expect(stepper.currentIndex == 2)
+    // Answering the last remaining question leaves no unanswered step to jump to.
+    #expect(stepper.handle(.pick("Now")) == [.cancelPendingAdvance])
+    #expect(stepper.complete)
+    // Going back to edit an earlier answer doesn't bounce away once everything is answered.
+    #expect(stepper.handle(.go(to: 0)) == [.cancelPendingAdvance])
+    #expect(stepper.direction == -1)
+    #expect(stepper.handle(.pick("Red")) == [.cancelPendingAdvance])
+    #expect(stepper.answers == ["Color?": "Red", "Sizes?": "S, L", "Ship?": "Now"])
+}
+
+@Test func claudeTranscriptWatcherDetectsAlreadyResolvedAndNewlyResolvedTools() throws {
+    let file = FileManager.default.temporaryDirectory.appending(path: "claude-transcript-\(UUID().uuidString).jsonl")
+    defer { try? FileManager.default.removeItem(at: file) }
+    // 2026-12-22T08:47:07.334Z — 60 ms after tsResult, matching a fast T3 Code auto-deny.
+    let started = Date(timeIntervalSince1970: 1_797_929_227.334)
+    let ts = "2026-12-22T08:47:07.019Z"
+    let tsResult = "2026-12-22T08:47:07.274Z"
+    let oneSecondEarlier = "2026-12-22T08:47:06.200Z"
+    let command = AgentToolCall(name: "Bash", input: .object(["command": .string("rm -f html/*")]))
+
+    // Subagent hooks carry agent_id + the main transcript_path rather than agent_transcript_path.
+    #expect(ClaudeTranscriptWatcher.transcriptPath(from: [
+        "transcript_path": .string("/tmp/proj/s1.jsonl"),
+        "agent_id": .string("a811b5"),
+    ]) == "/tmp/proj/s1/subagents/agent-a811b5.jsonl")
+    #expect(ClaudeTranscriptWatcher.transcriptPath(from: [
+        "transcript_path": .string("/tmp/proj/s1.jsonl"),
+        "agent_transcript_path": .string("/tmp/proj/custom.jsonl"),
+        "agent_id": .string("a811b5"),
+    ]) == "/tmp/proj/custom.jsonl")
+    #expect(ClaudeTranscriptWatcher.transcriptPath(from: [
+        "transcript_path": .string("/tmp/proj/s1.jsonl"),
+    ]) == "/tmp/proj/s1.jsonl")
+
+    // 1. Tool already denied 60 ms before PermissionRequest hook started (e.g. removal safety check in T3 Code).
+    let alreadyDenied = """
+        {"type":"assistant","timestamp":"\(ts)","message":{"content":[{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"rm -f html/*"}}]}}
+        {"type":"user","promptId":"p1","timestamp":"\(tsResult)","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"denied","is_error":true}]}}
+        """ + "\n"
+    try Data(alreadyDenied.utf8).write(to: file)
+    #expect(ClaudeTranscriptWatcher.inspect(file.path, call: command, promptID: "p1", started: started) == .resolved)
+    // A different promptId for an earlier resolved call doesn't falsely suppress a new turn's request.
+    if case .resolved = ClaudeTranscriptWatcher.inspect(file.path, call: command, promptID: "p2", started: started) {
+        Issue.record("Should not treat a previous prompt's result as resolving a new prompt")
+    }
+
+    // 2. Identical call resolved ~1.1 s earlier in the same prompt doesn't suppress a quick retry before flush.
+    let earlierRetry = """
+        {"type":"assistant","timestamp":"\(oneSecondEarlier)","message":{"content":[{"type":"tool_use","id":"toolu_old","name":"Bash","input":{"command":"rm -f html/*"}}]}}
+        {"type":"user","promptId":"p1","timestamp":"\(oneSecondEarlier)","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_old","content":"denied","is_error":true}]}}
+        """ + "\n"
+    try Data(earlierRetry.utf8).write(to: file)
+    if case .resolved = ClaudeTranscriptWatcher.inspect(file.path, call: command, promptID: "p1", started: started) {
+        Issue.record("Should not treat an earlier call's result as resolving a fresh retry")
+    }
+
+    // 3. Tool waiting for permission, then resolved in T3 Code / terminal while the hook polls.
+    let pending = """
+        {"type":"api-request-blob","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_2"}]}}
+        {"type":"assistant","timestamp":"\(ts)","message":{"content":[{"type":"tool_use","id":"toolu_2","name":"Bash","input":{"command":"rm -f html/*"}}]}}
+        """ + "\n"
+    try Data(pending.utf8).write(to: file)
+    let initial = ClaudeTranscriptWatcher.inspect(file.path, call: command, promptID: "p1", started: started)
+    guard case let .pending(toolUseID, _) = initial else {
+        Issue.record("Expected pending state, got \(initial)")
+        return
+    }
+    #expect(toolUseID == "toolu_2")
+    var watcher = ClaudeTranscriptWatcher(path: file.path, call: command, promptID: "p1", started: started, initial: initial)
+    let beforeAppend = watcher.isResolved()
+    #expect(!beforeAppend)
+    // Appending an unrelated line leaves it unresolved.
+    let unrelated = #"{"type":"user","promptId":"p1","timestamp":"2026-12-22T08:47:08.000Z","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_other","content":"ok"}]}}"# + "\n"
+    let handle = try FileHandle(forWritingTo: file)
+    try handle.seekToEnd()
+    try handle.write(contentsOf: Data(unrelated.utf8))
+    let afterUnrelated = watcher.isResolved()
+    #expect(!afterUnrelated)
+    // Appending the matching tool_result resolves it immediately.
+    let resolvedLine = #"{"type":"user","promptId":"p1","timestamp":"2026-12-22T08:47:09.000Z","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_2","content":"denied","is_error":true}]}}"# + "\n"
+    try handle.write(contentsOf: Data(resolvedLine.utf8))
+    try handle.close()
+    let afterMatch = watcher.isResolved()
+    #expect(afterMatch)
+
+    // 4. Two identical calls in one assistant message stay unbound until every matching call has a result, so separate
+    //    watchers never share a binding on a staggered completion.
+    let duplicate = """
+        {"type":"assistant","timestamp":"\(ts)","message":{"content":[{"type":"tool_use","id":"toolu_a","name":"Bash","input":{"command":"rm -f html/*"}},{"type":"tool_use","id":"toolu_b","name":"Bash","input":{"command":"rm -f html/*"}}]}}
+        """ + "\n"
+    try Data(duplicate.utf8).write(to: file)
+    let ambiguous = ClaudeTranscriptWatcher.inspect(file.path, call: command, promptID: "p1", started: started)
+    guard case .unknown = ambiguous else {
+        Issue.record("Expected unknown state for ambiguous parallel identical calls, got \(ambiguous)")
+        return
+    }
+    var firstWatcher = ClaudeTranscriptWatcher(path: file.path, call: command, promptID: "p1", started: started, initial: ambiguous)
+    var secondWatcher = ClaudeTranscriptWatcher(path: file.path, call: command, promptID: "p1", started: started, initial: ambiguous)
+    let dupHandle = try FileHandle(forWritingTo: file)
+    try dupHandle.seekToEnd()
+    // Resolving toolu_b first still leaves the message ambiguous, so neither watcher binds to toolu_a or exits early.
+    try dupHandle.write(contentsOf: Data((#"{"type":"user","promptId":"p1","timestamp":"2026-12-22T08:47:08.000Z","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_b","content":"denied","is_error":true}]}}"# + "\n").utf8))
+    let afterFirst = ClaudeTranscriptWatcher.inspect(file.path, call: command, promptID: "p1", started: started)
+    guard case .unknown = afterFirst else {
+        Issue.record("Expected staggered duplicate calls to stay unbound, got \(afterFirst)")
+        return
+    }
+    let firstAfterB = firstWatcher.isResolved()
+    let secondAfterB = secondWatcher.isResolved()
+    #expect(!firstAfterB)
+    #expect(!secondAfterB)
+    // Once toolu_a also resolves, all matching calls have results and both watchers clear.
+    try dupHandle.write(contentsOf: Data((#"{"type":"user","promptId":"p1","timestamp":"2026-12-22T08:47:09.000Z","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_a","content":"denied","is_error":true}]}}"# + "\n").utf8))
+    try dupHandle.close()
+    let firstAfterA = firstWatcher.isResolved()
+    let secondAfterA = secondWatcher.isResolved()
+    #expect(firstAfterA)
+    #expect(secondAfterA)
+}
+
+@Test func t3ApprovalWatchMachineReleasesAnsweredApprovalsAndBacksOff() {
+    let first = UUID()
+    let second = UUID()
+    var machine = T3ApprovalWatchMachine()
+    #expect(machine.delay == 2)
+    // Seeing a pending request enters active mode and doubles the poll delay up to 15 s.
+    #expect(machine.handle(.polled(pendingCount: 1, runGoesOn: true, matureCandidates: [first])).isEmpty)
+    #expect(machine.mode == .active)
+    #expect(machine.delay == 4)
+    #expect(machine.handle(.polled(pendingCount: 1, runGoesOn: true, matureCandidates: [first])).isEmpty)
+    #expect(machine.delay == 8)
+    #expect(machine.handle(.polled(pendingCount: 1, runGoesOn: true, matureCandidates: [first])).isEmpty)
+    #expect(machine.delay == 15)
+    // A new approval while active returns to waiting so it gets full confirmation checks instead of releasing on one zero.
+    #expect(machine.handle(.approvalAdded).isEmpty)
+    #expect(machine.mode == .waiting(zeroChecks: 0))
+    #expect(machine.delay == 2)
+    #expect(machine.handle(.polled(pendingCount: 1, runGoesOn: true, matureCandidates: [first])).isEmpty)
+    #expect(machine.mode == .active)
+    // Once active, dropping to 0 releases mature candidates immediately and resets backoff.
+    #expect(machine.handle(.polled(pendingCount: 0, runGoesOn: true, matureCandidates: [first])) == [.release([first])])
+    #expect(machine.delay == 2)
+    // Without having seen pending > 0 while the run still goes on, require two consecutive zero checks.
+    #expect(machine.handle(.polled(pendingCount: 0, runGoesOn: true, matureCandidates: [second])).isEmpty)
+    #expect(machine.mode == .waiting(zeroChecks: 1))
+    #expect(machine.delay == 4)
+    // A new approval resets backoff and zero count.
+    #expect(machine.handle(.approvalAdded).isEmpty)
+    #expect(machine.mode == .waiting(zeroChecks: 0))
+    #expect(machine.delay == 2)
+    #expect(machine.handle(.polled(pendingCount: 0, runGoesOn: true, matureCandidates: [second])).isEmpty)
+    #expect(machine.handle(.polled(pendingCount: 0, runGoesOn: true, matureCandidates: [second])) == [.release([second])])
+    // If the T3 run itself ended, one zero check releases right away.
+    #expect(machine.handle(.polled(pendingCount: 0, runGoesOn: false, matureCandidates: [first])) == [.release([first])])
+    // Consecutive `t3` failures back off up to 60 s and keep retrying so transient outages still recover.
+    for expectedDelay in [4, 8, 16, 32, 60, 60] {
+        #expect(machine.handle(.polled(pendingCount: nil, runGoesOn: true, matureCandidates: [first])).isEmpty)
+        #expect(machine.delay == expectedDelay)
+    }
+    // Recovering after transient failures resets failures and releases once T3 reports zero.
+    #expect(machine.handle(.polled(pendingCount: 1, runGoesOn: true, matureCandidates: [first])).isEmpty)
+    #expect(machine.failures == 0)
+    #expect(machine.mode == .active)
+    #expect(machine.handle(.polled(pendingCount: 0, runGoesOn: true, matureCandidates: [first])) == [.release([first])])
 }
 
 @Test func approvalsPreviewWhatTheToolChanges() {
