@@ -43,6 +43,20 @@ struct PopupConfiguration: Decodable, Sendable {
         offset ?? bar.popupGap(inPopup: inPopup)
     }
 
+    /// Where the left edge of the popup, `width` wide, goes when it opens from `anchor`, aligned to it as `alignment` says.
+    func alignedX(width: CGFloat, under anchor: CGRect) -> CGFloat {
+        switch alignment {
+        case .leading: anchor.minX
+        case .center: anchor.midX - width / 2
+        case .trailing: anchor.maxX - width
+        }
+    }
+
+    /// `alignedX`, kept at least 8 points inside `screen` on either side.
+    func x(width: CGFloat, under anchor: CGRect, on screen: CGRect) -> CGFloat {
+        min(max(alignedX(width: width, under: anchor), screen.minX + 8), screen.maxX - width - 8)
+    }
+
     init(from decoder: Decoder) throws {
         try decoder.rejectUnknownKeys(CodingKeys.self)
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -486,6 +500,15 @@ struct PopupBlock: Decodable, Sendable {
 }
 
 extension PopupBlock {
+    /// Whether nothing of the block shows for these fields: it's hidden, or a row or a column whose every block is.
+    func isBlank(fields: [String: String], values: [String: Double]) -> Bool {
+        if isHidden(fields: fields, values: values) { return true }
+        return switch content {
+        case let .row(children), let .column(children): children.allSatisfy { $0.isBlank(fields: fields, values: values) }
+        default: false
+        }
+    }
+
     /// The views this block and the blocks inside it open.
     var openedViews: [String] {
         let inside: [PopupBlock] = switch content {

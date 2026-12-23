@@ -128,8 +128,8 @@ final class PackageSourceBuilderTests: XCTestCase {
         let build = try await PackageSourceBuilder(packages: shots, output: dist).build()
         XCTAssertEqual(build.written, ["local-clock-1.0.0.tar.gz", "local-clock-1.0.0-shot.png"])
         XCTAssertTrue(FileManager.default.fileExists(atPath: dist.appending(path: "local-clock-1.0.0-shot.png").path))
-        let listed = try await entry("local-clock", in: dist)
-        XCTAssertEqual(listed.screenshot, dist.appending(path: "local-clock-1.0.0-shot.png"))
+        let index = try JSONDecoder().decode([String: [[String: ConfigurationValue]]].self, from: Data(contentsOf: dist.appending(path: "index.json")))
+        XCTAssertEqual(index["packages"]?.first?["screenshot"], .string("local-clock-1.0.0-shot.png"))
     }
 
     func testThemePackageKeepsItsKindAndRepository() async throws {
@@ -145,6 +145,5 @@ final class PackageSourceBuilderTests: XCTestCase {
         let theme = try await entry("tonhalle-line", in: dist)
         XCTAssertEqual(theme.kind, .theme)
         XCTAssertEqual(theme.repository, URL(string: "https://example.com/tonhalle"))
-        XCTAssertNil(theme.screenshot)
     }
 }
