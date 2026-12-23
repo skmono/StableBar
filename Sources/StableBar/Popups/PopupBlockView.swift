@@ -53,9 +53,11 @@ struct BlockContext {
     var refreshProvider: (String) -> Void = { _ in }
     /// Opens the submenu of an app menu block's item beside the item's row, or without an item, closes the one open
     /// beside the block.
-    var openSubmenu: (AXUIElement?, NSView) -> Void = { _, _ in }
+    var openSubmenu: (AXUIElement?, NSView) -> OpenAppMenu? = { _, _ in nil }
     /// Presses an app menu block's item.
     var pressMenuItem: (AppMenuEntry) -> Void = { _ in }
+    /// Right-clicks a menu bar item in the macOS menu bar.
+    var rightClickMenuBarItem: (AppMenuEntry) -> Void = { _ in }
     var openMenuBarItem: (AXUIElement?, NSView) -> Void = { _, _ in }
     var hoverMenuBarItem: (String, NSView, Bool) -> Void = { _, _, _ in }
     var menuBarItemAnchor: ObjectIdentifier?
@@ -509,11 +511,12 @@ struct PopupBlockView: View {
             if let update = context.update, let version = update.version {
                 UpdateDetails(update: update, version: version, appearance: appearance)
             }
-        case let .appMenu(entries):
-            AppMenuList(entries: entries, appearance: appearance, openSubmenu: context.openSubmenu, press: context.pressMenuItem)
-        case let .menuBarItems(items, columns):
-            MenuBarItemsRow(items: items, columns: columns, appearance: appearance, openAnchor: context.menuBarItemAnchor, open: context.openMenuBarItem,
-                            hover: context.hoverMenuBarItem, press: context.pressMenuItem, place: context.placeMenuBarItem)
+        case let .appMenu(menu):
+            AppMenuList(menu: menu, appearance: appearance, openSubmenu: context.openSubmenu, press: context.pressMenuItem)
+        case let .menuBarItems(items, columns, mirror):
+            MenuBarItemsRow(items: items, columns: columns, mirror: mirror, appearance: appearance, openAnchor: context.menuBarItemAnchor,
+                            open: context.openMenuBarItem, hover: context.hoverMenuBarItem, press: context.pressMenuItem,
+                            rightClick: context.rightClickMenuBarItem, place: context.placeMenuBarItem)
         case let .essentials(kind, timeZone, weekNumbers):
             EssentialsDetails(kind: kind, timeZone: timeZone, weekNumbers: weekNumbers, style: inheritedStyle, fields: fields, context: context, appearance: appearance)
         case let .quickToggles(tiles):

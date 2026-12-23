@@ -70,10 +70,15 @@ extension SourcePermission {
 extension WidgetContent {
     var permissions: [SourcePermission] {
         switch self {
-        case let .menuBarItems(_, _, shown, _, _) where shown.references.contains { $0.display == .live }: [.accessibility, .screenRecording]
+        case .menuBarItems where showsLiveMenuBarItems: [.accessibility, .screenRecording]
         case .appMenu, .appleMenu(click: .menu), .controlCenter, .menuBarItems, .dockedApp: [.accessibility]
         default: []
         }
+    }
+
+    var showsLiveMenuBarItems: Bool {
+        guard case let .menuBarItems(_, _, itemDisplay, shown, _, _) = self else { return false }
+        return itemDisplay == .live || shown.references.contains { $0.display == .live }
     }
 }
 
@@ -126,11 +131,12 @@ struct DataSourceRegistry: Sendable {
     func permissions(for configuration: Configuration?) -> [SourcePermission] {
         guard let configuration else { return [] }
         let running = Set(configuration.activeProviders.compactMap { configuration.providers[$0]?.type })
+        let sources = types.filter { running.contains($0.name) }.compactMap(\.permission)
+        let widgets = configuration.widgets.filter(\.enabled).flatMap { $0.permissions(source: configuration.workspaceSource) }
+        let liveItems = configuration.screenLooks.values.flatMap(\.widgets)
+            .filter { $0.enabled && $0.content.showsLiveMenuBarItems }.flatMap(\.content.permissions)
         var listed = Set<SourcePermission>()
-        return (types.filter { running.contains($0.name) }.compactMap(\.permission)
-                + configuration.widgets.filter(\.enabled).flatMap { $0.permissions(source: configuration.workspaceSource) }
-                + (configuration.liveMenuBarItems.isEmpty ? [] : [.accessibility, .screenRecording]))
-            .filter { listed.insert($0).inserted }
+        return (sources + widgets + liveItems).filter { listed.insert($0).inserted }
     }
 
     static let builtIn = DataSourceRegistry(types: [.command, .stream, .http, .battery, .bluetooth, .system, .network, .wifi, .disk, .audio,

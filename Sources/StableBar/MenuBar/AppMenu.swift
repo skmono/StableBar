@@ -14,6 +14,8 @@ struct AppMenuEntry {
     let element: AXUIElement
     let isEnabled: Bool
     let isChecked: Bool
+    /// Marked with a dash: on for some of what it applies to.
+    var isMixed = false
     let hasSubmenu: Bool
     var shortcut: MenuShortcut? = nil
     var icon: NSImage? = nil
@@ -46,6 +48,7 @@ final class AppMenu: NSObject {
     private(set) var menuBarItems: [MenuBarItem] = []
     @ObservationIgnored private var usesSampleMenuBarItems = false
     @ObservationIgnored let mirror: MenuBarItemMirror
+    @ObservationIgnored let tracking = AppMenuTracking()
     @ObservationIgnored var hidesMenuBar = false {
         didSet { if hidesMenuBar != oldValue { menuBar.setHidden(hidesMenuBar) } }
     }
@@ -81,17 +84,20 @@ final class AppMenu: NSObject {
         let sleep = sleep
         readTask = Task { [weak self] in
             do {
-                for delay in [0, 250, 500, 1000, 2000] {
+                let delays = [0, 250, 500, 1000, 2000]
+                for delay in delays {
                     try await sleep(.milliseconds(delay))
                     guard let self else { return }
                     // An app that is still launching can list no menus yet, so an empty read is tried again too.
-                    if try await readItems(), !isTrusted || app == nil || !items.isEmpty { return }
+                    if try await readItems(namesMissing: delay == delays.last), !isTrusted || app == nil || !items.isEmpty { return }
                 }
             } catch {}
         }
     }
 
-    private func readItems() async throws -> Bool {
+    /// An app that is still starting has menus without a name yet, and gets more tries unless `namesMissing`. A menu that
+    /// has only an icon, which Accessibility doesn't give, is called Menu.
+    private func readItems(namesMissing: Bool) async throws -> Bool {
         isTrusted = checkAccess()
         var next: [AppMenuItem] = []
         if isTrusted, let app {
@@ -104,8 +110,8 @@ final class AppMenu: NSObject {
                       let children = readAttribute(kAXChildrenAttribute, menuBar as! AXUIElement) as? [AXUIElement] else { return nil }
                 var items: [AppMenuItem] = []
                 for item in children {
-                    guard let title = readAttribute(kAXTitleAttribute, item) as? String else { return nil }
-                    items.append(AppMenuItem(title: title, element: item))
+                    guard let title = readAttribute(kAXTitleAttribute, item) as? String ?? (namesMissing ? "" : nil) else { return nil }
+                    items.append(AppMenuItem(title: title.isEmpty ? "Menu" : title, element: item))
                 }
                 return items
             }.value
@@ -147,9 +153,11 @@ final class AppMenu: NSObject {
     }
 
     /// The popup that shows a menu's entries.
-    static func popup(_ entries: [AppMenuEntry]) -> PopupConfiguration {
-        var popup = PopupConfiguration(style: WidgetStyle(paddingHorizontal: 5, paddingVertical: 5, spacing: 0, width: 260),
-                                       layout: PopupBlock(content: .appMenu(entries)))
+    static func popup(_ entries: [AppMenuEntry]) -> PopupConfiguration { popup(OpenAppMenu(entries)) }
+
+    private static func popup(_ menu: OpenAppMenu) -> PopupConfiguration {
+        var popup = PopupConfiguration(style: WidgetStyle(paddingHorizontal: 5, paddingVertical: 5, spacing: 0),
+                                       layout: PopupBlock(content: .appMenu(menu)))
         popup.alignment = .leading
         return popup
     }
@@ -177,6 +185,7 @@ final class AppMenu: NSObject {
                                   modifiers: values[7] as? Int ?? 0)
             entries.append(AppMenuEntry(title: title, element: child, isEnabled: values[1] as? Bool == true,
                                         isChecked: values[2] as? String != nil,
+                                        isMixed: values[2] as? String == "-",
                                         hasSubmenu: submenu != nil,
                                         shortcut: MenuShortcut(character: key.character, virtualKey: key.virtualKey, glyph: key.glyph,
                                                                modifiers: key.modifiers),
@@ -207,15 +216,21 @@ final class AppMenu: NSObject {
         children.first { attribute(kAXRoleAttribute, of: $0) as? String == kAXMenuRole }
     }
 
-    func openSubmenu<Content: View>(_ element: AXUIElement?, beside row: NSView, content: (PopupConfiguration) -> Content) {
+    /// Opens an entry's submenu beside its `row`, or without an entry, closes the one open beside the row's menu. `style`
+    /// is the menu's own.
+    @discardableResult
+    func openSubmenu<Content: View>(_ element: AXUIElement?, beside row: NSView, style: WidgetStyle,
+                                    content: (PopupConfiguration) -> Content) -> OpenAppMenu? {
         let window = row.window!
         closeSubmenus(after: window)
-        guard let element else { return }
-        let popup = Self.popup(entries(of: element))
-        let host = NSHostingView(rootView: content(popup).frame(width: popup.style.width!))
+        guard let element else { return nil }
+        let menu = OpenAppMenu(entries(of: element))
+        let popup = Self.popup(menu)
+        let width = popup.width(in: style)
+        let host = NSHostingView(rootView: content(popup).frame(width: width))
         let frame = window.convertToScreen(row.convert(row.bounds, to: nil))
         let screen = window.screen!.visibleFrame
-        let size = NSSize(width: popup.style.width!, height: min(host.fittingSize.height, screen.height - 16))
+        let size = NSSize(width: width, height: min(host.fittingSize.height, screen.height - 16))
         let gap = popup.style.paddingHorizontal! + 4
         let x = frame.maxX + gap + size.width <= screen.maxX - 8 ? frame.maxX + gap : frame.minX - gap - size.width
         let panel = PopupPanel(contentRect: NSRect(x: x, y: max(frame.maxY + popup.style.paddingVertical! - size.height, screen.minY + 8),
@@ -235,6 +250,7 @@ final class AppMenu: NSObject {
         panel.contentView = host
         (submenus.first?.parent ?? window).addChildWindow(panel, ordered: .above)
         submenus.append(panel)
+        return menu
     }
 
     func closeSubmenus(after window: NSWindow?) {
@@ -290,30 +306,39 @@ final class AppMenu: NSObject {
             let title = timeMachine ? "Time Machine" : item.description ?? app.localizedName ?? ""
             return MenuBarItem(entry: AppMenuEntry(title: title, element: item.element, isEnabled: true, isChecked: false, hasSubmenu: item.hasMenu,
                                                    icon: menuBarIcon(identifier: identifier, app: app), menuBarDisplay: display),
-                               bundleID: app.bundleIdentifier, appName: app.localizedName ?? "", identifier: identifier)
+                               bundleID: app.bundleIdentifier, appName: app.localizedName ?? "", identifier: identifier,
+                               width: item.frame.width)
         }
         return true
     }
 
     /// The row of menu bar items, or nil without Accessibility access, which it asks for if `requestingAccess`.
-    func menuBarItemsPopup(leavingOut references: [MenuBarItemReference], columns: Int? = nil, requestingAccess: Bool = true) async -> PopupConfiguration? {
+    func menuBarItemsPopup(leavingOut references: [MenuBarItemReference], columns: Int? = nil, display: MenuBarItemDisplay,
+                           requestingAccess: Bool = true) async -> PopupConfiguration? {
         guard await readMenuBarItems(requestingAccess: requestingAccess) else { return nil }
         let items = menuBarItems.filter { item in !references.contains { $0.matches(item) } }
-        return Self.menuBarItemsPopup(items, columns: columns)
+        return Self.menuBarItemsPopup(items, columns: columns, mirror: display == .live ? mirror : nil)
     }
 
-    static func menuBarItemsPopup(_ items: [MenuBarItem], columns: Int? = nil) -> PopupConfiguration {
-        PopupConfiguration(style: WidgetStyle(paddingHorizontal: MenuBarItemsRow.padding, paddingVertical: MenuBarItemsRow.padding,
-                                              spacing: 0, width: MenuBarItemsRow.popupWidth(itemCount: items.count, columns: columns)),
-                           layout: PopupBlock(content: .menuBarItems(items, columns: columns)))
+    /// With a `mirror`, the row shows its copies, each as wide as in the menu bar.
+    static func menuBarItemsPopup(_ items: [MenuBarItem], columns: Int? = nil, mirror: MenuBarItemMirror? = nil) -> PopupConfiguration {
+        let widths = items.map { mirror == nil ? MenuBarItemsRow.itemSize : $0.width }
+        return PopupConfiguration(style: WidgetStyle(paddingHorizontal: MenuBarItemsRow.padding, paddingVertical: MenuBarItemsRow.padding,
+                                                     spacing: 0, width: MenuBarItemsRow.popupWidth(itemWidths: widths, columns: columns)),
+                                  layout: PopupBlock(content: .menuBarItems(items, columns: columns, mirror: mirror)))
     }
 
-    func press(_ entry: AppMenuEntry) {
+    /// Presses a menu's entry, or clicks an item in the macOS menu bar with `modifiers` held.
+    func press(_ entry: AppMenuEntry, modifiers: NSEvent.ModifierFlags = []) {
         let element = entry.element
         if let display = entry.menuBarDisplay {
-            pressInMenuBar(element, on: display)
+            pressInMenuBar(element, on: display, modifiers: modifiers)
         } else {
-            Task.detached { AXUIElementPerformAction(element, kAXPressAction as CFString) }
+            Task {
+                // An app can drop a command that arrives before its window has the keyboard back from a menu that took it.
+                for _ in 0..<50 where NSApp.keyWindow is PopupPanel { try? await sleep(.milliseconds(20)) }
+                await Task.detached { _ = AXUIElementPerformAction(element, kAXPressAction as CFString) }.value
+            }
         }
     }
 
@@ -324,7 +349,7 @@ final class AppMenu: NSObject {
         }
     }
 
-    func pressUnlessOpen(_ entry: AppMenuEntry) {
+    func pressUnlessOpen(_ entry: AppMenuEntry, modifiers: NSEvent.ModifierFlags = []) {
         var pid: pid_t = 0
         AXUIElementGetPid(entry.element, &pid)
         if NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == menuBarAgentID,
@@ -333,12 +358,12 @@ final class AppMenu: NSObject {
         }
         if let pressedItem, CFEqual(pressedItem, entry.element), showsPanel(pid) { return }
         pressedItem = entry.element
-        press(entry)
+        press(entry, modifiers: modifiers)
     }
 
     /// Right-clicks the item in the macOS menu bar: Accessibility only offers a press, which apps take as a left click.
     /// It waits for the right button to come up first, so that a menu the click opens isn't open under a held button.
-    func rightClick(_ entry: AppMenuEntry) {
+    func rightClick(_ entry: AppMenuEntry, modifiers: NSEvent.ModifierFlags = []) {
         guard let display = entry.menuBarDisplay else { return press(entry) }
         let mouse = mouse, sleep = sleep
         Task {
@@ -349,17 +374,18 @@ final class AppMenu: NSObject {
                 }
                 return false
             }.value
-            if released { pressInMenuBar(entry.element, on: display, rightClick: true) }
+            if released { pressInMenuBar(entry.element, on: display, rightClick: true, modifiers: modifiers) }
         }
     }
 
-    private func pressInMenuBar(_ item: AXUIElement, on display: CGDirectDisplayID, rightClick: Bool = false) {
+    private func pressInMenuBar(_ item: AXUIElement, on display: CGDirectDisplayID, rightClick: Bool = false,
+                                modifiers: NSEvent.ModifierFlags = []) {
         let top = CGDisplayBounds(display).minY
         let readAttribute = readAttribute, sleep = sleep, menuBar = menuBar
         let button: CGMouseButton = rightClick ? .right : .left
         Task {
             if await Task.detached(operation: { menuBar.shows(display) }).value {
-                await clickInMenuBar(item, on: display, button: button)
+                await clickInMenuBar(item, on: display, button: button, modifiers: modifiers)
                 return
             }
             menuBarPresses += 1
@@ -373,7 +399,7 @@ final class AppMenu: NSObject {
                     try? await sleep(.milliseconds(20))
                 }
             }.value
-            await clickInMenuBar(item, on: display, button: button)
+            await clickInMenuBar(item, on: display, button: button, modifiers: modifiers)
             menuBar.setShown(false, display)
             await Task.detached {
                 var hiddenChecks = 0
@@ -390,15 +416,21 @@ final class AppMenu: NSObject {
     /// Clicks the item by sending the click to MenuBarAgent, which draws the menu bar and passes the click on to the
     /// item's app, so the pointer stays where it is. A press through Accessibility reaches an app as a left click, except
     /// a SwiftUI menu bar extra that opens a window, which ignores it. Where a click can't be sent, the item gets a press.
-    private func clickInMenuBar(_ item: AXUIElement, on display: CGDirectDisplayID, button: CGMouseButton) async {
-        let readAttribute = readAttribute, mouse = mouse
-        let (itemFrame, window) = await Task.detached { (frame(of: item, readAttribute), mouse.menuBarWindow(display)) }.value
+    private func clickInMenuBar(_ item: AXUIElement, on display: CGDirectDisplayID, button: CGMouseButton,
+                                modifiers: NSEvent.ModifierFlags) async {
+        let readAttribute = readAttribute, mouse = mouse, sleep = sleep
+        let (itemFrame, window) = await Task.detached { () -> (CGRect, MenuBarWindow?) in
+            guard let window = mouse.menuBarWindow(display),
+                  await unfold(item, agent: window.agent, mouse: mouse, readAttribute, sleep: sleep) else { return (.zero, nil) }
+            return (frame(of: item, readAttribute), window)
+        }.value
         guard !itemFrame.isEmpty, let window else {
             // Awaited: a revealed menu bar hides again once this returns.
             _ = await Task.detached { AXUIElementPerformAction(item, kAXPressAction as CFString) }.value
             return
         }
-        mouse.click(CGPoint(x: itemFrame.midX, y: itemFrame.midY), window, button)
+        mouse.click(CGPoint(x: itemFrame.midX, y: itemFrame.midY), window, button,
+                    CGEventFlags(rawValue: UInt64(modifiers.intersection([.shift, .control, .option, .command]).rawValue)))
         // A menu the click opens keeps a revealed menu bar from hiding again, once it's open.
         try? await sleep(.milliseconds(MenuBarVisibility.clickDelivery))
     }
@@ -422,6 +454,12 @@ struct MenuBarItem {
     let bundleID: String?
     let appName: String
     let identifier: String?
+    /// Its width in the macOS menu bar.
+    var width = MenuBarItemsRow.itemSize
+
+    /// Whether the pointer opens it on the way from another open menu. macOS's own items only open a panel, but a click on
+    /// another app's can do anything.
+    var opensOnHover: Bool { entry.hasSubmenu || bundleID?.hasPrefix("com.apple.") == true }
 
     /// Names the item among those in the menu bar.
     var key: String { "\(bundleID ?? appName) \(identifier ?? entry.title)" }
@@ -914,9 +952,31 @@ struct MenuBarMouse: Sendable {
         let windows = CGWindowListCopyWindowInfo(.optionAll, kCGNullWindowID) as? [[String: Any]] ?? []
         return menuBarAgentWindow(agent: agent, display: CGDisplayBounds(display), windows: windows)
     }
-    var click: @Sendable (CGPoint, MenuBarWindow, CGMouseButton) -> Void = { point, window, button in
-        for event in menuBarClick(at: point, in: window, button: button) { event.postToPid(window.agent) }
+    /// Presses a button of the menu bar through Accessibility.
+    var press: @Sendable (AXUIElement) async -> Void = { button in
+        _ = try? await BlockingWork.run { AXUIElementPerformAction(button, kAXPressAction as CFString) }
     }
+    var click: @Sendable (CGPoint, MenuBarWindow, CGMouseButton, CGEventFlags) -> Void = { point, window, button, modifiers in
+        for event in menuBarClick(at: point, in: window, button: button, modifiers: modifiers) { event.postToPid(window.agent) }
+    }
+}
+
+/// Presses the menu bar's « when it hides `item`, and waits for the item to show, which a click needs. False if it
+/// doesn't show.
+private func unfold(_ item: AXUIElement, agent: pid_t, mouse: MenuBarMouse, _ readAttribute: @Sendable (String, AXUIElement) -> CFTypeRef?,
+                    sleep: @Sendable (Duration) async throws -> Void) async -> Bool {
+    func overflow() -> MenuBarOverflow? {
+        let itemFrame = frame(of: item, readAttribute)
+        return menuBarOverflows(agent: agent, readAttribute).first { $0.area.contains(CGPoint(x: itemFrame.midX, y: itemFrame.midY)) }
+    }
+    guard let folded = overflow() else { return true }
+    await mouse.press(folded.button)
+    // MenuBarAgent answers no Accessibility calls while it moves the items, which leaves the frame empty.
+    for _ in 0..<50 {
+        if overflow() == nil, !frame(of: item, readAttribute).isEmpty { return true }
+        try? await sleep(.milliseconds(20))
+    }
+    return false
 }
 
 /// The window, among `windows` as the window list describes them, that MenuBarAgent keeps at the menu bar's level along
@@ -939,14 +999,15 @@ func menuBarAgentWindow(agent: pid_t, display: CGRect, windows: [[String: Any]])
 
 /// A click of `button`, left or right, at `point`, in global display coordinates, for MenuBarAgent's `window`. The events
 /// come from a source of their own, so their button state never mixes with the mouse's, and they're posted to
-/// MenuBarAgent alone, so the pointer stays where it is.
-func menuBarClick(at point: CGPoint, in window: MenuBarWindow, button: CGMouseButton) -> [CGEvent] {
+/// MenuBarAgent alone, so the pointer stays where it is. That source doesn't know the keys held, so they carry `modifiers`.
+func menuBarClick(at point: CGPoint, in window: MenuBarWindow, button: CGMouseButton, modifiers: CGEventFlags) -> [CGEvent] {
     guard let field = PrivateAPI.eventWindowField, let setWindowLocation = PrivateAPI.setEventWindowLocation,
           let source = CGEventSource(stateID: .privateState) else { return [] }
     let types: [CGEventType] = button == .right ? [.rightMouseDown, .rightMouseUp] : [.leftMouseDown, .leftMouseUp]
     return types.compactMap { type in
         guard let event = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: point, mouseButton: button) else { return nil }
         event.setIntegerValueField(.mouseEventClickState, value: 1)
+        event.flags = modifiers
         event.setIntegerValueField(field, value: window.number)
         setWindowLocation(event, CGPoint(x: point.x - window.frame.minX, y: point.y - window.frame.minY))
         return event

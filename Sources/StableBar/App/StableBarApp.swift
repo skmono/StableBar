@@ -399,6 +399,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         store.menuBarDelay.onAccessChange = { [weak self] in
             Task { @MainActor in self?.updatePanels() }
         }
+        store.appMenu.tracking.startTap = AppMenuTap.init
         store.onConfigurationChange = { [weak self] in
             guard let self else { return }
             updatePanels()
@@ -504,6 +505,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         NotificationCenter.default.addObserver(self, selector: #selector(screensChanged),
                                                name: NSApplication.didChangeScreenParametersNotification, object: nil)
         appFullScreen.start()
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(spaceChanged),
+                                                          name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(sleeping),
                                                           name: NSWorkspace.willSleepNotification, object: nil)
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(woke),
@@ -737,7 +740,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                      notifications: reservesSpace && store.configurationStore.clearanceConfiguration?.bar.keepNotificationsClear == true,
                                      displays: clearanceDisplays)
         store.menuBarDelay.update(milliseconds: config.bar.menuBarRevealDelay, menuBars: menuBars, pushBars: pushBars)
-        store.appMenu.hidesMenuBar = config.bar.hideMenuBar
+        updateHiddenMenuBar()
         if store.barEditing.isActive {
             if editingKeyboard.start(store: store) {
                 let screen = screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main
@@ -752,6 +755,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // Last: ending a trial shows the configuration it replaced, which updates the panels again.
         for panel in gone { themeTrial.barClosed(panel) }
         themeTrial.reposition()
+    }
+
+    /// Always hide keeps the macOS menu bar invisible only while a StableBar stands in for it.
+    @objc private func spaceChanged() {
+        // An app menu takes every app's keys while it's open, and doesn't show on a full-screen app's Space.
+        if store.appMenu.tracking.isOpen { store.popup.close() }
+        updateHiddenMenuBar()
+    }
+
+    private func updateHiddenMenuBar() {
+        let shown = NSScreen.screens.map { screen in
+            panels[(screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as! NSNumber).uint32Value]?.isOnActiveSpace == true
+        }
+        store.appMenu.hidesMenuBar = store.configuration?.bar.hideMenuBar == true
+            && AppFullScreen.keepsMenuBarHidden(barsShown: shown, autoHides: MenuBarAutoHide.isOn())
     }
 
     func menuWillOpen(_ menu: NSMenu) {

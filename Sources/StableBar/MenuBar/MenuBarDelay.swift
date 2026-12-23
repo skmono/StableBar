@@ -46,6 +46,7 @@ struct MenuBarHover {
 
     let milliseconds: Double
     let menuBars: [CGRect]
+    var hotCorners = TopHotCorners()
     private var state = MenuBarReveal()
     private var hoveredBar: Int?
     var deadline: TimeInterval? { state.deadline }
@@ -55,7 +56,8 @@ struct MenuBarHover {
         self.menuBars = menuBars
     }
 
-    mutating func move(_ point: CGPoint, now: TimeInterval, deltaY: Int64 = 0, push: (Int) -> Bool = { _ in false }) -> CGPoint {
+    mutating func move(_ point: CGPoint, now: TimeInterval, deltaY: Int64 = 0, keys: CGEventFlags = [],
+                       push: (Int) -> Bool = { _ in false }) -> CGPoint {
         let index = menuBars.firstIndex { $0.contains(point) }
         if index != hoveredBar {
             _ = state.handle(.leftBar)
@@ -63,6 +65,10 @@ struct MenuBarHover {
         }
         guard let index else { return point }
         let bar = menuBars[index]
+        if hotCorners.contain(point, in: bar, keys: keys) {
+            _ = state.handle(.leftEdge)
+            return point
+        }
         let event: MenuBarReveal.Event
         if point.y > bar.minY + Self.holdDepth { event = .leftEdge }
         else if push(index) { event = .push(at: now, deltaY: deltaY) }
@@ -89,8 +95,32 @@ struct MenuBarHover {
     }
 }
 
+/// The keys to hold for each top corner that runs an action from **System Settings → Desktop & Dock → Hot Corners**, once
+/// the pointer is all the way in it. Nil for a corner without an action.
+struct TopHotCorners {
+    var left: CGEventFlags?
+    var right: CGEventFlags?
+
+    /// Reads them from the Dock's settings, where 1 stands for no action. The keys aren't documented.
+    static func read(from dock: UserDefaults) -> TopHotCorners {
+        func keys(_ corner: String) -> CGEventFlags? {
+            guard dock.integer(forKey: "wvous-\(corner)-corner") > 1 else { return nil }
+            return CGEventFlags(rawValue: UInt64(dock.integer(forKey: "wvous-\(corner)-modifier")))
+        }
+        return TopHotCorners(left: keys("tl"), right: keys("tr"))
+    }
+
+    func contain(_ point: CGPoint, in bar: CGRect, keys: CGEventFlags) -> Bool {
+        let depth = MenuBarHover.holdDepth
+        guard point.y <= bar.minY + depth else { return false }
+        let needed = point.x <= bar.minX + depth ? left : point.x >= bar.maxX - depth ? right : nil
+        return needed.map(keys.isSuperset) == true
+    }
+}
+
 @MainActor
 final class MenuBarDelay {
+    private let dock = UserDefaults(suiteName: "com.apple.dock")!
     private var hover = MenuBarHover(milliseconds: 0, menuBars: [])
     private var pushBars: [Int: BarHover] = [:]
     private var tap: CFMachPort?
@@ -125,6 +155,7 @@ final class MenuBarDelay {
             removeTap()
             return
         }
+        hover.hotCorners = .read(from: dock)
         guard tap == nil else { return }
         tap = CGEvent.tapCreate(tap: .cghidEventTap, place: .headInsertEventTap,
             options: .defaultTap, eventsOfInterest: 1 << CGEventType.mouseMoved.rawValue,
@@ -148,7 +179,7 @@ final class MenuBarDelay {
         let previous = hover.deadline
         let point = event.location
         let destination = hover.move(point, now: ProcessInfo.processInfo.systemUptime,
-                                     deltaY: event.getIntegerValueField(.mouseEventDeltaY)) { index in
+                                     deltaY: event.getIntegerValueField(.mouseEventDeltaY), keys: event.flags) { index in
             pushBars[index]?.isOnActiveSpace == true
         }
         if destination != point { event.location = destination }
