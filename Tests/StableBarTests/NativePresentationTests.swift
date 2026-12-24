@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import os
 import SwiftUI
 import Testing
 @testable import StableBar
@@ -473,6 +474,54 @@ private final class AccessibilityTree: @unchecked Sendable {
     func read(_ name: String, _ element: AXUIElement) -> CFTypeRef? {
         attributes.first { CFEqual($0.element, element) }?.values[name]
     }
+}
+
+@MainActor @Test(arguments: [NSWorkspace.didWakeNotification, NSWorkspace.screensDidWakeNotification,
+                             NSWorkspace.sessionDidBecomeActiveNotification, Notification.Name("com.apple.screenIsUnlocked")])
+func pinnedMenuBarItemsReturnWithoutHoverAfterWakeOrUnlock(_ event: Notification.Name) async throws {
+    let controlCenter = try #require(NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.controlcenter").first)
+    let tree = AccessibilityTree()
+    let ids = ["com.apple.menuextra.controlcenter", "com.apple.menuextra.wifi"]
+    let items = ids.enumerated().map { index, id in
+        var origin = CGPoint(x: 100 + 30 * index, y: 0), size = CGSize(width: 24, height: 24)
+        return tree.add(pid_t(8001 + index), role: kAXMenuBarItemRole, [
+            kAXIdentifierAttribute: id as CFString,
+            kAXPositionAttribute: AXValueCreate(.cgPoint, &origin)!, kAXSizeAttribute: AXValueCreate(.cgSize, &size)!,
+        ])
+    }
+    tree.add(controlCenter.processIdentifier, role: kAXApplicationRole, [
+        kAXExtrasMenuBarAttribute: tree.add(7001, role: kAXMenuBarRole, children: items),
+    ])
+    let fixture = try ThemeGalleryFixture(#"""
+    {"widgets":[{"id":"items","type":"menuBarItems","position":"right","shown":[
+      {"app":"com.apple.controlcenter","item":"com.apple.menuextra.controlcenter"},
+      {"app":"com.apple.controlcenter","item":"com.apple.menuextra.wifi"},"symbol"]}]}
+    """#)
+    defer { fixture.close() }
+    let reads = OSAllocatedUnfairLock(initialState: 0)
+    let store = try fixture.store(appMenu: AppMenu(checkAccess: { true }, readAttribute: { name, element in
+        let value = tree.read(name, element)
+        if name == kAXExtrasMenuBarAttribute, value != nil {
+            // The display is awake before Control Center makes its items available.
+            if reads.withLock({ $0 += 1; return $0 == 1 }) { return nil }
+        }
+        return value
+    }))
+    let workspace = NotificationCenter(), distributed = NotificationCenter()
+    let watcher = AppWatcher(workspaceNotifications: workspace, distributedNotifications: distributed)
+    watcher.observeRunningApps = { _ in NSObject() }
+    watcher.store = store
+    watcher.start()
+    defer { watcher.stop() }
+
+    let pins = try #require(store.configuration?.widgets.first).shownMenuBarItems.references
+    func visiblePins() -> [String] {
+        pins.compactMap { pin in store.appMenu.menuBarItems.first(where: pin.matches)?.identifier }
+    }
+    #expect(visiblePins().isEmpty)
+    let center = event == Notification.Name("com.apple.screenIsUnlocked") ? distributed : workspace
+    center.post(name: event, object: nil)
+    try await awaitCondition { visiblePins() == ids }
 }
 
 @Test func macOS27ReadsMenuBarItemsFromTheActiveMenuBarThatMenuBarAgentDraws() async {

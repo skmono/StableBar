@@ -28,18 +28,29 @@ final class AppWatcher: NSObject {
     @ObservationIgnored private var contextRefresh: Task<Void, Never>?
     @ObservationIgnored private var refresh = FrontAppRefreshStateMachine()
 
+    private let workspaceNotifications: NotificationCenter
+    private let distributedNotifications: NotificationCenter
+
+    init(workspaceNotifications: NotificationCenter = NSWorkspace.shared.notificationCenter,
+         distributedNotifications: NotificationCenter = DistributedNotificationCenter.default()) {
+        self.workspaceNotifications = workspaceNotifications
+        self.distributedNotifications = distributedNotifications
+    }
+
     func start() {
-        NSWorkspace.shared.notificationCenter.addObserver(
+        workspaceNotifications.addObserver(
             self, selector: #selector(updateActiveApp), name: NSWorkspace.didActivateApplicationNotification, object: nil)
         // The menus follow the menu bar rather than the front app: macOS hands the menu bar over a moment after it
         // announces an activation, and keeps it on the previous app while an agent without one is in front (#443).
         menuBarAppObservation = observeMenuBarApp { [weak self] in self?.readAppMenu() }
         for name in [NSWorkspace.didWakeNotification, NSWorkspace.sessionDidBecomeActiveNotification] {
-            NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(refreshAppMenu), name: name, object: nil)
+            workspaceNotifications.addObserver(self, selector: #selector(refreshMenus), name: name, object: nil)
         }
+        workspaceNotifications.addObserver(self, selector: #selector(readMenuBarItemsOnceSettled),
+                                           name: NSWorkspace.screensDidWakeNotification, object: nil)
         runningAppsObservation = observeRunningApps { [weak self] in self?.readMenuBarItemsOnceSettled() }
-        DistributedNotificationCenter.default().addObserver(
-            self, selector: #selector(refreshAppMenu), name: Notification.Name("com.apple.screenIsUnlocked"), object: nil)
+        distributedNotifications.addObserver(
+            self, selector: #selector(refreshMenus), name: Notification.Name("com.apple.screenIsUnlocked"), object: nil)
     }
 
     /// The apps macOS shows its permission prompts from: System Audio Recording's and Location's.
@@ -123,9 +134,10 @@ final class AppWatcher: NSObject {
         store.appMenu.read(shown ? menuBarApp() : nil)
     }
 
-    @objc private func refreshAppMenu() {
+    @objc private func refreshMenus() {
         activeApp = NSWorkspace.shared.frontmostApplication
         readAppMenu()
+        readMenuBarItemsOnceSettled()
     }
 
     func readMenuBarItems() {
@@ -142,9 +154,8 @@ final class AppWatcher: NSObject {
         Task { if await !observer.start(), menuBarItemsObserver === observer { menuBarItemsObserver = nil } }
     }
 
-    /// Reads the items again after apps started or quit, or items came or went: once a burst of them is over, then twice
-    /// more for an app that adds its item late.
-    private func readMenuBarItemsOnceSettled() {
+    /// Items can appear late after an app starts or while macOS restores the menu bar after unlock.
+    @objc private func readMenuBarItemsOnceSettled() {
         menuBarItemsRead?.cancel()
         menuBarItemsRead = Task {
             for delay in [0.25, 1, 5] {
@@ -162,7 +173,7 @@ final class AppWatcher: NSObject {
         runningAppsObservation = nil
         menuBarItemsObserver = nil
         menuBarItemsRead?.cancel()
-        NSWorkspace.shared.notificationCenter.removeObserver(self)
-        DistributedNotificationCenter.default().removeObserver(self)
+        workspaceNotifications.removeObserver(self)
+        distributedNotifications.removeObserver(self)
     }
 }
