@@ -31,7 +31,7 @@ private actor Writer {
 @Suite @MainActor struct DescribedWidgetsTests {
     private func described(_ fixture: ThemeGalleryFixture, _ store: BarStore, _ writer: Writer) -> (PackageLibrary, DescribedWidgets) {
         let client = PackageStoreClient(packages: fixture.packages, indexURL: fixture.directory.appending(path: "index.json"))
-        let library = PackageLibrary(store: store, client: client), choice = WidgetWriterChoice()
+        let library = PackageLibrary(store: store, client: client), choice = scratchChoice()
         choice.showSample()
         return (library, DescribedWidgets(library: library, client: client, packages: fixture.packages, choice: choice, ask: { request, previous, refusal, _ in
             await writer.answer(.init(request: request, previous: previous, refusal: refusal))
@@ -334,6 +334,77 @@ private actor Writer {
         #expect(machine.handle(.refused(refusal)) == [.ask(request, correcting: refusal)])
     }
     #expect(machine.request == request)
+}
+
+@Test func antigravitysModelsAreListedOnceWithTheirEfforts() {
+    let models = antigravityModels("""
+        gemini-4-neon-high\tGemini Neon (High)
+        gemini-4-neon-low\tGemini Neon (Low)
+        gemini-pro-orchestrator\tOrchestrator (Carbon)
+        claude-opus-5-5-medium\tClaude Opus 5.5 (Medium)
+        gemini-4-neon-xhigh\tGemini Neon (XHigh)
+        gemini-5\tGemini 5
+
+        """)
+    #expect(models == [.init(id: "gemini-4-neon", name: "Gemini Neon", efforts: [.low, .high, .xhigh]),
+                       .init(id: "claude-opus-5-5", name: "Claude Opus 5.5", efforts: [.medium]),
+                       .init(id: "gemini-5", name: "Gemini 5")])
+}
+
+@Test @MainActor func anAntigravityModelSavedWithItsEffortIsKept() throws {
+    let choice = scratchChoice(saved: ["widgetWriter": "antigravity", "widgetWriterModels": ["antigravity": "gemini-helium-high", "claude": "opus"]])
+    #expect(choice.model(of: .antigravity)?.id == "gemini-helium")
+    #expect(choice.effort(of: .antigravity, with: .init(id: "gemini-helium", name: "Gemini Helium")) == .high)
+    #expect(choice.model(of: .claude)?.id == "opus")
+}
+
+@MainActor private func scratchChoice(saved: [String: Any] = [:]) -> WidgetWriterChoice {
+    let defaults = UserDefaults(suiteName: UUID().uuidString)!
+    for (key, value) in saved { defaults.set(value, forKey: key) }
+    return WidgetWriterChoice(assistants: Assistants(defaults: defaults), defaults: defaults)
+}
+
+@Test @MainActor func aSavedWriterStaysWhateverTheDefaultAssistantIs() {
+    let saved: [String: Any] = ["widgetWriter": "claude", "widgetWriterModels": ["claude": "haiku"]]
+    let choice = scratchChoice(saved: saved), assistants = choice.assistants
+    assistants.showSample()
+    #expect(choice.writer == .claude && choice.model?.id == "haiku" && choice.effort == .medium)
+    assistants.prefer(.codex)
+    #expect(choice.writer == .claude && choice.model?.id == "haiku")
+    assistants.prefer(.claude, model: "opus", effort: .high)
+    #expect(choice.model?.id == "haiku" && choice.effort == .medium)
+    choice.useDefault()
+    #expect(choice.writer == .claude && choice.model?.id == "opus" && choice.effort == .high)
+    // One that isn't on this Mac can't write.
+    assistants.prefer(.antigravity)
+    #expect(choice.writer == .claude && choice.model?.id == "sonnet" && choice.effort == .medium)
+}
+
+@Test @MainActor func aDisconnectedAssistantIsLeftOutUntilItIsConnectedAgain() {
+    let defaults = UserDefaults(suiteName: UUID().uuidString)!
+    defaults.set("claude", forKey: "widgetWriter")
+    let assistants = Assistants(defaults: defaults), choice = WidgetWriterChoice(assistants: assistants, defaults: defaults)
+    assistants.showSample()
+    assistants.prefer(.claude, model: "opus")
+    assistants.disconnect(.claude)
+    #expect(assistants.preferred == nil && assistants.model == nil)
+    #expect(choice.writer == .chat)
+    #expect(Assistants(defaults: defaults).statuses == [.claude: .disconnected])
+    assistants.connect(.claude)
+    #expect(choice.writer == .claude)
+    #expect(Assistants(defaults: defaults).statuses.isEmpty)
+}
+
+@Test @MainActor func paletteQuestionsUseTheModelOfTheDefaultAssistant() {
+    let assistants = scratchChoice().assistants
+    let claude = ["-p", "--permission-mode", "plan", "--no-session-persistence"]
+    let codex = ["exec", "--skip-git-repo-check", "--ephemeral", "-s", "read-only", "-C", NSHomeDirectory()]
+    #expect(PaletteAgents.arguments(for: .claude, "why", assistants: assistants) == claude + ["--", "why"])
+    #expect(PaletteAgents.arguments(for: .codex, "why", assistants: assistants) == codex + ["--", "why"])
+    assistants.prefer(.codex, model: "gpt-6-astra", effort: .high)
+    #expect(PaletteAgents.arguments(for: .claude, "why", assistants: assistants) == claude + ["--", "why"])
+    #expect(PaletteAgents.arguments(for: .codex, "why", assistants: assistants)
+        == codex + ["-m", "gpt-6-astra", "-c", "model_reasoning_effort=\"high\"", "--", "why"])
 }
 
 @Test func claudeCodeSaysWhyItGaveNoWidget() throws {

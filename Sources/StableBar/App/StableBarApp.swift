@@ -442,6 +442,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             case let .customizeDescribed(id):
                 guard let self else { return }
                 customization.showDescribed(id, store: store)
+            case .customizeAssistants:
+                guard let self else { return }
+                customization.show(store: store, section: .assistants)
             case let .tryThemes(displayID):
                 let screens = NSScreen.screens
                 guard screens.indices.contains(displayID - 1) else { return }
@@ -483,17 +486,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Task {
             let environment = Task {
                 let variables = try await readLoginShellEnvironment()
-                shellEnvironment.withLock { $0 = variables }
+                shellEnvironment.withLock { $0 = withToolFolders(variables) }
                 NotificationCenter.default.post(name: loginShellEnvironmentLoaded, object: nil)
             }
             // A profile can take much longer to read right after login, so the bar starts after 10 seconds
             // at most, and what started with the app's own environment runs again once the shell's arrives.
             let loaded = await environment.finishes(within: .seconds(10))
             store.start(on: ScreenSetup(NSScreen.screens.map(BarDisplay.init)))
-            if !loaded {
-                Task { [store] in
-                    if (try? await environment.value) != nil { store.loginShellEnvironmentLoaded() }
-                }
+            Task { [store] in
+                guard (try? await environment.value) != nil else { return }
+                if !loaded { store.loginShellEnvironmentLoaded() }
+                // The bar doesn't wait for it: an interactive shell can take seconds to start.
+                await loadTerminalEnvironment()
             }
             systemContext = SystemContext(sharesReads: true) { [store] in store.configurationStore.refreshContext() }
             systemContext!.start()
@@ -509,6 +513,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 Task.detached { await ApplicationMover.cleanUpPreviousCopies(using: ApplicationMoveSystem()) }
             }
         }
+        NotificationCenter.default.addObserver(self, selector: #selector(terminalPathLoaded), name: terminalEnvironmentLoaded, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(screensChanged),
                                                name: NSApplication.didChangeScreenParametersNotification, object: nil)
         appFullScreen.start()
@@ -531,6 +536,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         DistributedNotificationCenter.default().addObserver(self, selector: #selector(screenUnlocked),
                                                             name: Notification.Name("com.apple.screenIsUnlocked"), object: nil)
     }
+
+    @objc private func terminalPathLoaded() { store.terminalPathLoaded() }
 
     @objc private func screensChanged() {
         store.barEditing.screensChanged()

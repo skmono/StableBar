@@ -8,6 +8,8 @@ enum WindowRequest {
     case customizeItem(CustomizationTarget)
     /// Opens the page of a described widget.
     case customizeDescribed(String)
+    /// Opens Settings › AI assistants.
+    case customizeAssistants
     case tryThemes(Int)
     case endThemeTrial
     /// Hides the bar on every screen, or shows it again.
@@ -204,8 +206,19 @@ final class BarStore: NSObject {
     /// Runs again what started with the app's own environment while the login shell's was still being read.
     func loginShellEnvironmentLoaded() {
         workspaceStore.reconnect()
+        restartScripts { _ in true }
+    }
+
+    /// Runs again what failed, now that the `PATH` has the folders only the user's terminal has.
+    func terminalPathLoaded() {
+        if workspaceStore.connectionError != nil { workspaceStore.reconnect() }
+        restartScripts { $0.error != nil }
+    }
+
+    private func restartScripts(where isIncluded: (ScriptWidget) -> Bool) {
         var restarted = Set<ObjectIdentifier>()
-        for script in Array(widgetScripts.scripts.values) + Array(widgetScripts.providers.values) where restarted.insert(ObjectIdentifier(script)).inserted {
+        for script in Array(widgetScripts.scripts.values) + Array(widgetScripts.providers.values)
+        where isIncluded(script) && restarted.insert(ObjectIdentifier(script)).inserted {
             script.refresh(ScriptEvent(sender: "startup"))
         }
     }
@@ -217,6 +230,8 @@ final class BarStore: NSObject {
     /// Keeps the last `stablebar://` link StableBar opens for Settings and returns its section.
     func receive(_ urls: [URL]) -> CustomizationSection? {
         for url in urls.reversed() {
+            // `stablebar://assistants`, for a widget whose assistant isn't signed in.
+            if url.scheme?.lowercased() == "stablebar", url.host()?.lowercased() == "assistants" { return .assistants }
             do {
                 if let link = try ThemeLink(url: url) {
                     pendingLinks.theme?.discard()

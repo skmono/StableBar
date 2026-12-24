@@ -12,7 +12,6 @@ struct DescribeWidgetView: View {
     let editor: ConfigurationEditor
     @State private var deleting: WidgetPackageManifest?
     @FocusState private var focused: Bool
-    @Environment(\.offscreenSnapshot) private var offscreen
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var library: PackageLibrary { editor.store.packageLibrary }
@@ -34,8 +33,7 @@ struct DescribeWidgetView: View {
         }
         .animation(.easeOut(duration: 0.12), value: editor.describedPage == nil)
         .task { await described.load() }
-        .task { await findWriters() }
-        .onReceive(NotificationCenter.default.publisher(for: loginShellEnvironmentLoaded)) { _ in Task { await findWriters() } }
+        .checksAssistants(described.choice.assistants)
         .onChange(of: editor.store.effectiveDocument) { library.configurationChanged() }
         // Also when it's finished before the page shows again.
         .onChange(of: described.machine.mode, initial: true) { _, mode in
@@ -47,12 +45,6 @@ struct DescribeWidgetView: View {
             case .idle, .failed: editor.describedPage = nil
             }
         }
-    }
-
-    private func findWriters() async {
-        if offscreen { return }
-        described.choice.findWriters()
-        await described.choice.loadModels()
     }
 
     private var list: some View {
@@ -104,13 +96,13 @@ struct DescribeWidgetView: View {
             } else {
                 let writer = described.choice.writer
                 HStack(spacing: 8) {
-                    WidgetWriterMenu(choice: described.choice)
+                    WidgetWriterButton(choice: described.choice)
                     Spacer(minLength: 8)
                     Button(writer == .chat ? "Copy request" : "Build widget", action: build)
                         .buttonStyle(.borderedProminent)
-                        .disabled(text.isEmpty)
+                        .disabled(text.isEmpty || described.choice.isSignedOut)
                 }
-                Text(described.choice.writers == [.chat] ? "\(writer.note) With Claude Code, Codex or Antigravity on this Mac, StableBar asks for you." : writer.note)
+                Text(described.choice.isSignedOut ? "\(writer.name) isn’t signed in. Choose it above to sign in." : writer.note)
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             if case let .failed(request, error) = described.machine.mode, request.changing == nil { StoreErrorLabel(error) }
@@ -142,7 +134,7 @@ struct DescribeWidgetView: View {
     }
 
     private func build() {
-        guard !text.isEmpty, described.machine.request == nil else { return }
+        guard !text.isEmpty, !described.choice.isSignedOut, described.machine.request == nil else { return }
         // Answers are given on the page.
         described.send(.cancel)
         described.ask(text)
